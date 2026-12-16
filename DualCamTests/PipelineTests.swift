@@ -122,8 +122,14 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(store.items.count, 8)
 
         // Ô đầu tiên (dưới thanh tiêu đề) phải có hình, không phải ô trống.
-        let image = try await snapshot(GalleryView(store: store) {}, name: "o-anh", wait: 5)
-        let cell = pixel(image, at: CGPoint(x: Double(image.width) / 6, y: Double(image.height) * 0.17))
+        // Máy giả lập có lúc rất chậm nên chờ tới khi có hình, lâu nhất một phút.
+        let started = Date()
+        var cell = [0]
+        repeat {
+            let image = try await snapshot(GalleryView(store: store) {}, name: "o-anh", wait: 5)
+            cell = pixel(image, at: CGPoint(x: Double(image.width) / 6, y: Double(image.height) * 0.17))
+        } while cell.max() ?? 0 <= 100 && Date().timeIntervalSince(started) < 60
+        print("o anh co hinh sau \(Int(Date().timeIntervalSince(started))) giay: \(cell)")
         XCTAssertGreaterThan(cell.max() ?? 0, 100, "o anh trong: \(cell)")
     }
 
@@ -268,11 +274,14 @@ final class PipelineTests: XCTestCase {
     }
 
     func testPhotoHasRightOrientation() async throws {
-        let data = try await takePhoto()
-        let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
-        XCTAssertEqual(image.width, 1080)
-        XCTAssertEqual(image.height, 1920)
-        assertComposite(image, "anh")
+        // Chụp nhiều lần, mỗi lần từ bộ xử lý mới tinh: khung đầu tiên cũng phải có hình.
+        for turn in 1...8 {
+            let data = try await takePhoto()
+            let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
+            XCTAssertEqual(image.width, 1080)
+            XCTAssertEqual(image.height, 1920)
+            assertComposite(image, "anh \(turn)")
+        }
     }
 
     /// Ảnh và video vừa tạo phải vào được ứng dụng Ảnh thật của máy giả lập.

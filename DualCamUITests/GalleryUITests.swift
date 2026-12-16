@@ -18,6 +18,7 @@ final class GalleryUITests: XCTestCase {
         // Đặt tay lên ô rồi vuốt thì vẫn cuộn, không bị hiểu nhầm là giữ.
         let top = cells.element(boundBy: 0).frame.minY
         app.swipeUp()
+        XCTAssertLessThan(cells.element(boundBy: 0).frame.minY, top - 20, "phai cuon duoc")
         app.swipeDown()
         XCTAssertFalse(app.staticTexts["Đã chọn 1"].exists)
         XCTAssertEqual(cells.element(boundBy: 0).frame.minY, top, accuracy: 2)

@@ -367,15 +367,52 @@ private struct GalleryGrid: View {
         ScrollView {
             LazyVGrid(columns: columns, spacing: 3) {
                 ForEach(store.items) { item in
-                    // Chạm đặt trước, giữ đặt sau: nhờ vậy vẫn vuốt cuộn được khi đặt tay lên ô.
                     GalleryCell(item: item, url: store.url(for: item), ticked: picked.map { $0.contains(item.id) })
-                        .onTapGesture { onTap(item) }
-                        .onLongPressGesture(minimumDuration: 0.3) { onHold(item) }
                         .accessibilityAction { onTap(item) }
                         .accessibilityAction(named: "Chọn") { onHold(item) }
+                        .overlay {
+                            TouchArea(onTap: { onTap(item) }, onHold: { onHold(item) })
+                                .accessibilityHidden(true)
+                        }
                 }
             }
             .padding(.bottom, 24)
+        }
+    }
+}
+
+/// Chạm / giữ một ô. Dùng bộ nhận của UIKit vì `onTapGesture` đi cùng `onLongPressGesture` của SwiftUI coi
+/// giữ rồi nhấc tay cũng là chạm (mở to thay vì tích). Vuốt thì khung cuộn nhận như thường.
+private struct TouchArea: UIViewRepresentable {
+    let onTap: () -> Void
+    let onHold: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        let hold = UILongPressGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.held(_:)))
+        hold.minimumPressDuration = 0.3
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped))
+        tap.require(toFail: hold)
+        view.addGestureRecognizer(hold)
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.onTap = onTap
+        context.coordinator.onHold = onHold
+    }
+
+    final class Coordinator: NSObject {
+        var onTap: () -> Void = {}
+        var onHold: () -> Void = {}
+
+        @objc func tapped() { onTap() }
+
+        @objc func held(_ press: UILongPressGestureRecognizer) {
+            if press.state == .began { onHold() }
         }
     }
 }
