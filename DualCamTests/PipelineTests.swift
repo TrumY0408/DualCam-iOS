@@ -1,0 +1,566 @@
+import AVFoundation
+import CoreImage
+import SwiftUI
+import Vision
+import XCTest
+@testable import DualCam
+
+/// Chạy toàn bộ dây chuyền (ghép khung, quay, chụp, lưu) với hình camera giả, không cần camera thật.
+/// Camera sau giả: nửa trên đỏ, nửa dưới xanh dương. Camera trước giả: toàn xanh lá.
+final class PipelineTests: XCTestCase {
+    private let queue = DispatchQueue(label: "test.camera")
+
+    private struct YCC {
+        let y, cb, cr: UInt8
+        static let red = YCC(y: 54, cb: 99, cr: 255)
+        static let blue = YCC(y: 18, cb: 255, cr: 116)
+        static let green = YCC(y: 182, cb: 30, cr: 12)
+        static let skin = YCC(y: 170, cb: 112, cr: 150)
+    }
+
+    // MARK: - Các bài kiểm tra
+
+    func testRecordsPlayableVideoInRightOrientation() async throws {
+        let files = try await record(frames: 45, separate: false)
+        let url = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        XCTAssertNil(files.back)
+        XCTAssertNil(files.front)
+        try await checkVideo(url, minimumDuration: 1)
+        let image = try await frame(of: url)
+        assertComposite(image, "video")
+    }
+
+    func testRecordsThreeVideosWhenSavingSeparately() async throws {
+        let files = try await record(frames: 45, separate: true)
+        let main = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        let back = try XCTUnwrap(files.back)
+        let front = try XCTUnwrap(files.front)
+        for url in [main, back, front] { try await checkVideo(url, minimumDuration: 1) }
+        let mainImage = try await frame(of: main)
+        assertComposite(mainImage, "video ghep khi luu rieng")
+        let backImage = try await frame(of: back)
+        assertColor(backImage, at: CGPoint(x: 540, y: 200), is: .red, "cam sau, phia tren")
+        assertColor(backImage, at: CGPoint(x: 540, y: 1750), is: .blue, "cam sau, phia duoi")
+        let frontImage = try await frame(of: front)
+        assertColor(frontImage, at: CGPoint(x: 540, y: 960), is: .green, "cam truoc")
+    }
+
+    /// Camera sau lấy hình 4K để nét hơn: video ra vẫn đúng Full HD, đúng màu, đúng chỗ.
+    func testLargerBackCameraIsShrunkToFullHD() async throws {
+        let files = try await record(frames: 45, separate: true, backScale: 2)
+        let main = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        let back = try XCTUnwrap(files.back)
+        for url in [main, back] { try await checkVideo(url, minimumDuration: 1) }
+        let mainImage = try await frame(of: main)
+        assertComposite(mainImage, "lay hinh 4K")
+        let backImage = try await frame(of: back)
+        assertColor(backImage, at: CGPoint(x: 540, y: 200), is: .red, "cam sau 4K, phia tren")
+        assertColor(backImage, at: CGPoint(x: 540, y: 1750), is: .blue, "cam sau 4K, phia duoi")
+        let single = try await record(frames: 45, separate: false, backScale: 2)
+        let singleMain = try XCTUnwrap(single.main, "khong co video: \(single.problem ?? "?")")
+        try await checkVideo(singleMain, minimumDuration: 1)
+        let singleImage = try await frame(of: singleMain)
+        assertComposite(singleImage, "lay hinh 4K, khong luu rieng")
+    }
+
+    /// Lấy hình cao hơn Full HD khi máy kham được, nóng quá thì lùi về Full HD nét.
+    func testPrefersLargerBackCameraOnlyWhenCool() {
+        let plans = CapturePlan.wanted(frontSmall: true, backSmall: false, separate: false, highRate: true, largerHeights: [2160])
+        XCTAssertEqual(plans.map(\.backHeight), [2160, 1080])
+        XCTAssertTrue(plans.allSatisfy(\.backSharp))
+        let measured = CapturePlan.toMeasure(highRate: true, largerHeights: [2160])
+        XCTAssertTrue(plans.allSatisfy(measured.contains))
+        let cool = CapturePlan.Cost(hardware: 0.8, pressure: 0.95), hot = CapturePlan.Cost(hardware: 0.8, pressure: 1.6)
+        XCTAssertEqual(CapturePlan.best(of: plans, costs: [plans[0]: cool, plans[1]: cool])?.backHeight, 2160)
+        XCTAssertEqual(CapturePlan.best(of: plans, costs: [plans[0]: hot, plans[1]: cool])?.backHeight, 1080)
+        // Camera sau ở ô nhỏ thì không cần lấy hình lớn.
+        XCTAssertTrue(CapturePlan.wanted(frontSmall: false, backSmall: true, separate: true, highRate: true, largerHeights: [2160])
+            .allSatisfy { $0.backHeight == 1080 })
+    }
+
+    /// Có lọc màu / làm đẹp thì file riêng phải dựng lại từng khung: màu và chiều vẫn phải đúng.
+    func testSeparateVideosKeepColorsWhenProcessed() async throws {
+        var settings = RenderSettings()
+        settings.colorFilter = .warm
+        let files = try await record(frames: 45, separate: true, settings: settings)
+        let main = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        let back = try XCTUnwrap(files.back)
+        let front = try XCTUnwrap(files.front)
+        for url in [main, back, front] { try await checkVideo(url, minimumDuration: 1) }
+        let mainImage = try await frame(of: main)
+        assertComposite(mainImage, "video ghep co loc mau")
+        let backImage = try await frame(of: back)
+        assertColor(backImage, at: CGPoint(x: 540, y: 200), is: .red, "cam sau co loc mau, phia tren")
+        assertColor(backImage, at: CGPoint(x: 540, y: 1750), is: .blue, "cam sau co loc mau, phia duoi")
+        let frontImage = try await frame(of: front)
+        assertColor(frontImage, at: CGPoint(x: 540, y: 960), is: .green, "cam truoc co loc mau")
+    }
+
+    /// Khung gốc của camera và khung dựng lại phải cùng màu, nếu không file riêng sẽ chớp màu mỗi khi
+    /// có mặt người đi vào.
+    func testSeparateVideoColorMatchesComposite() async throws {
+        let files = try await record(frames: 45, separate: true)
+        let mainImage = try await frame(of: XCTUnwrap(files.main))
+        let backImage = try await frame(of: XCTUnwrap(files.back))
+        for y in [100.0, 1800.0] {
+            let a = pixel(mainImage, at: CGPoint(x: 200, y: y)), b = pixel(backImage, at: CGPoint(x: 200, y: y))
+            for (x, z) in zip(a, b) { XCTAssertLessThanOrEqual(abs(x - z), 12, "lech mau: ghep \(a), rieng \(b)") }
+        }
+    }
+
+    /// Màn hình xem lại dạng ô: dựng thật rồi chụp lại để xem bằng mắt.
+    @MainActor
+    func testGalleryGridSnapshot() async throws {
+        let files = try await record(frames: 45, separate: true)
+        let photo = try await takePhoto()
+        let store = CaptureStore()
+        for _ in 0..<5 { XCTAssertNotNil(store.addPhoto(data: photo, assetID: "thu")) }
+        XCTAssertNotNil(store.addVideo(movingFrom: try XCTUnwrap(files.front), assetID: "thu", label: "Camera trước"))
+        XCTAssertNotNil(store.addVideo(movingFrom: try XCTUnwrap(files.back), assetID: "thu", label: "Camera sau"))
+        XCTAssertNotNil(store.addVideo(movingFrom: try XCTUnwrap(files.main), assetID: nil, label: nil))
+        defer { store.remove(store.items) }
+        XCTAssertEqual(store.items.count, 8)
+
+        // Ô đầu tiên (dưới thanh tiêu đề) phải có hình, không phải ô trống.
+        let image = try await snapshot(GalleryView(store: store) {}, name: "o-anh", wait: 5)
+        let cell = pixel(image, at: CGPoint(x: Double(image.width) / 6, y: Double(image.height) * 0.17))
+        XCTAssertGreaterThan(cell.max() ?? 0, 100, "o anh trong: \(cell)")
+    }
+
+    /// Bảng điều khiển có nút Tự đo máy, màn đang đo và màn kết quả.
+    @MainActor
+    func testSelfTestScreens() async throws {
+        let samples = [FrameSample(seconds: 2, fps: 60, milliseconds: 8, dropped: 0, thermal: 0),
+                       FrameSample(seconds: 2, fps: 30, milliseconds: 12, dropped: 3, thermal: 2)]
+        let results = SelfTestStep.all.map { SelfTestResult(step: $0, samples: samples, files: "ghep 60.0s 150MB") }
+        XCTAssertEqual(results[0].averageFPS, 45, accuracy: 0.01)
+        XCTAssertEqual(results[0].lowestFPS, 30)
+        XCTAssertEqual(results[0].dropped, 3)
+        XCTAssertEqual(results[0].heat, "Nóng")
+        XCTAssertTrue(results[3].logLine.contains("luu rieng + chong rung: tb=45.0 thap=30.0 bo=3"), results[3].logLine)
+
+        _ = try await snapshot(SelfTestView(state: .running(name: "Lưu riêng", index: 3, count: 4, remaining: 118),
+                                            onCancel: {}, onClose: {}), name: "dang-do", wait: 1)
+        _ = try await snapshot(SelfTestView(state: .finished(results), onCancel: {}, onClose: {}), name: "ket-qua", wait: 1)
+        let model = CameraModel()
+        _ = try await snapshot(ControlsPanel(model: model, openBeauty: {}, openFilters: {}, startSelfTest: {})
+            .preferredColorScheme(.dark), name: "bang-dieu-khien", wait: 1)
+    }
+
+    /// Vòng zoom: chia vạch, kéo, dính mốc và cách ghi số.
+    func testZoomScale() {
+        let ticks = ZoomScale.ticks(in: 0.5...25)
+        XCTAssertEqual(ticks.first, 0.5)
+        XCTAssertEqual(ticks.last, 25)
+        for mark: CGFloat in [1, 2, 3, 5, 10] { XCTAssertTrue(ticks.contains(mark), "thieu vach \(mark)") }
+        for (a, b) in zip(ticks, ticks.dropFirst()) {
+            XCTAssertGreaterThan(ZoomScale.degrees(from: a, to: b), 2, "vach \(a) va \(b) dinh nhau")
+        }
+
+        let marks = LensInfo().marks
+        func drag(_ points: CGFloat, from base: CGFloat = 1) -> CGFloat {
+            ZoomScale.zoom(from: base, drag: points, radius: 243, range: 1...10, marks: marks)
+        }
+        let toTwo = CGFloat(ZoomScale.degrees(from: 1, to: 2)) * .pi / 180 * 243
+        XCTAssertEqual(drag(-toTwo), 2, "keo sang trai la phong to")
+        XCTAssertEqual(drag(toTwo, from: 4), 2, "keo sang phai la thu nho")
+        XCTAssertEqual(drag(-1), 1, "sat moc thi dinh vao moc")
+        XCTAssertGreaterThan(drag(-12), 1.02)
+
+        // Một lần vuốt 70% bề ngang màn hình 440 điểm là đi hết 0,5x -> 15x, và ngược lại.
+        func sweep(_ points: CGFloat, from base: CGFloat) -> CGFloat {
+            ZoomScale.zoom(from: base, drag: points, radius: 440 * ZoomScale.radiusPerWidth, range: 0.5...25, marks: marks)
+        }
+        XCTAssertEqual(sweep(-308, from: 0.5), 15, accuracy: 0.01)
+        XCTAssertEqual(sweep(308, from: 15), 0.5, accuracy: 0.001)
+        // Vẫn chỉnh mịn được: nhích 2 điểm ở 3x không nhảy quá 0,1x.
+        XCTAssertEqual(sweep(-2, from: 3.3), 3.3, accuracy: 0.1)
+        XCTAssertEqual(drag(500), 1)
+        XCTAssertEqual(drag(-5000), 10)
+
+        XCTAssertEqual([0.5, 1, 1.14, 2.4, 10, 12.5].map { ZoomScale.text($0) }, ["0,5", "1", "1,1", "2,4", "10", "12,5"])
+
+        var lens = LensInfo()
+        XCTAssertTrue(lens.marks.allSatisfy { $0.millimeters == nil })
+        lens.presets = [0.5, 1, 2, 5]
+        lens.mainMillimeters = 24
+        lens.wideMillimeters = 13
+        XCTAssertEqual(lens.marks.map(\.millimeters), [13, 24, 48, 120])
+    }
+
+    /// Ngón tay vuốt đều nhưng báo vị trí lúc nhanh lúc chậm: hình camera vẫn phải trôi đều từng khung.
+    func testZoomGlidesWithFinger() {
+        var camera = 1.0, steps: [Double] = []
+        var rate = 0.0, target = 1.0, nextTouch = 0.0, touch = 0
+        for tick in 0..<1200 {   // 1 giây, mỗi nhịp 1/1200 giây
+            let now = Double(tick) / 1200
+            if now >= nextTouch {
+                target = pow(2, now * 1.5)
+                rate = Double(ZoomScale.rampRate(from: camera, to: target))
+                touch += 1
+                nextTouch += touch % 3 == 0 ? 0.022 : 0.012
+            }
+            let step = pow(2, rate / 1200)
+            camera = camera < target ? min(camera * step, target) : max(camera / step, target)
+            if tick % 20 == 19 { steps.append(log2(camera)) }
+        }
+        // Bỏ đoạn đầu lúc mới tăng tốc.
+        let moves = zip(steps, steps.dropFirst()).map { $1 - $0 }.dropFirst(25)
+        XCTAssertLessThan(moves.max()! / moves.min()!, 1.5, "\(Array(moves))")
+        XCTAssertLessThan(log2(target / camera), 0.25, "khong tre qua xa ngon tay")
+
+        XCTAssertEqual(ZoomScale.rampRate(from: 1, to: 5), 4, "bam nut thi luot vua phai")
+        XCTAssertEqual(ZoomScale.rampRate(from: 2, to: 2), 0.5)
+        XCTAssertEqual(ZoomScale.rampRate(from: 3, to: 2.9), ZoomScale.rampRate(from: 2.9, to: 3), accuracy: 0.001)
+    }
+
+    /// Vòng zoom đang mở ở 1,1x, giống ảnh chụp app Camera.
+    @MainActor
+    func testZoomDialSnapshot() async throws {
+        var lens = LensInfo()
+        lens.presets = [0.5, 1, 2, 5]
+        lens.mainMillimeters = 24
+        lens.wideMillimeters = 13
+        let view = ZStack(alignment: .bottom) {
+            LinearGradient(colors: [Color(white: 0.25), Color(white: 0.6)], startPoint: .top, endPoint: .bottom)
+            ZoomControl(zoom: 1.14, marks: lens.marks, range: 0.5...25, isOpen: true) { _, _ in }
+            ShutterButton(mode: .video, isRecording: false) {}
+                .padding(.bottom, 12)
+        }
+        .ignoresSafeArea()
+        let image = try await snapshot(view, name: "vong-zoom", wait: 1)
+        let scale = Double(image.width) / Double(UIScreen.main.bounds.width)
+        let pointer = pixel(image, at: CGPoint(x: Double(image.width) / 2,
+                                               y: Double(image.height) - (Double(ZoomControl.height) - 6) * scale))
+        XCTAssertGreaterThan(pointer[0], 180, "mui ten vang: \(pointer)")
+        XCTAssertLessThan(pointer[2], 120, "mui ten vang: \(pointer)")
+    }
+
+    /// Dựng một màn hình thật trên máy giả lập rồi lưu thành ảnh.
+    @MainActor
+    private func snapshot(_ view: some View, name: String, wait: Double) async throws -> CGImage {
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(rootView: view)
+        window.windowLevel = .alert + 1
+        window.isHidden = false
+        defer { window.isHidden = true }
+        try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+        let picture = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+        try XCTUnwrap(picture.pngData()).write(to: URL(fileURLWithPath: "/tmp/dualcam-\(name).png"))
+        return try XCTUnwrap(picture.cgImage)
+    }
+
+    func testPauseIsRemovedFromVideo() async throws {
+        let files = try await record(frames: 90, separate: false, pauseBetween: 30..<60)
+        let url = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        let duration = try await AVURLAsset(url: url).load(.duration).seconds
+        XCTAssertGreaterThan(duration, 1.2)
+        XCTAssertLessThan(duration, 2.6, "doan tam dung phai bi bo di")
+    }
+
+    func testStoppingWithoutFramesReportsReason() async throws {
+        let files = try await record(frames: 0, separate: false)
+        XCTAssertNil(files.main)
+        XCTAssertNotNil(files.problem)
+    }
+
+    func testPhotoHasRightOrientation() async throws {
+        let data = try await takePhoto()
+        let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
+        XCTAssertEqual(image.width, 1080)
+        XCTAssertEqual(image.height, 1920)
+        assertComposite(image, "anh")
+    }
+
+    /// Ảnh và video vừa tạo phải vào được ứng dụng Ảnh thật của máy giả lập.
+    func testSavesToPhotosApp() async throws {
+        try XCTSkipUnless(PhotoLibrary.canAdd, "may gia lap chua duoc cap quyen Anh")
+        let files = try await record(frames: 45, separate: false)
+        let video = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        let videoResult = await PhotoLibrary.save(video, kind: .video)
+        XCTAssertNotNil(videoResult.assetID, "luu video: \(videoResult)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: video.path), "ban trong app phai con de xem lai")
+
+        let photo = FileManager.default.temporaryDirectory.appendingPathComponent("test.jpg")
+        try await takePhoto().write(to: photo)
+        let photoResult = await PhotoLibrary.save(photo, kind: .photo)
+        XCTAssertNotNil(photoResult.assetID, "luu anh: \(photoResult)")
+    }
+
+    /// Camera ở khung lớn không bao giờ bị làm mềm; lưu riêng thì cả hai cùng nét nếu máy kham được.
+    func testMainCameraAlwaysSharp() {
+        for frontSmall in [false, true] {
+            for separate in [false, true] {
+                for highRate in [false, true] {
+                    let backMain = CapturePlan.wanted(frontSmall: frontSmall, backSmall: false, separate: separate, highRate: highRate)
+                    XCTAssertTrue(backMain.allSatisfy(\.backSharp))
+                    XCTAssertTrue(backMain.allSatisfy(CapturePlan.all.contains))
+                    if separate { XCTAssertTrue(backMain[0].frontSharp) }
+                }
+                let frontMain = CapturePlan.wanted(frontSmall: false, backSmall: true, separate: separate, highRate: true)
+                XCTAssertTrue(frontMain.allSatisfy(\.frontSharp))
+                XCTAssertTrue(frontMain.allSatisfy(CapturePlan.all.contains))
+            }
+        }
+        let separate = CapturePlan.wanted(frontSmall: true, backSmall: false, separate: true, highRate: true)
+        let cool = CapturePlan.Cost(hardware: 0.75, pressure: 0.9)
+        let hot = CapturePlan.Cost(hardware: 0.8, pressure: 1.9)
+        let impossible = CapturePlan.Cost(hardware: 1.2, pressure: 0.5)
+        XCTAssertEqual(CapturePlan.best(of: separate, costs: [separate[0]: cool, separate[1]: cool]), separate[0])
+        XCTAssertEqual(CapturePlan.best(of: separate, costs: [separate[0]: hot, separate[1]: cool]), separate[1])
+        XCTAssertEqual(CapturePlan.best(of: separate, costs: [separate[0]: impossible, separate[1]: hot]), separate[1])
+        XCTAssertNil(CapturePlan.best(of: separate, costs: [separate[0]: impossible]))
+    }
+
+    /// Camera sau mặc định không làm đẹp; từ 1x trở lên dùng ống kính chính.
+    func testBackCameraDefaultsKeepDetail() {
+        XCTAssertFalse(BeautyParams.off.isActive)
+        XCTAssertFalse(RenderSettings().beautyBack.isActive)
+        var lens = LensInfo()
+        XCTAssertTrue(lens.needsOtherLens(at: 0.5))
+        XCTAssertFalse(lens.needsOtherLens(at: 1))
+        XCTAssertFalse(lens.needsOtherLens(at: 5))
+        lens.teleZoom = 5
+        XCTAssertTrue(lens.needsOtherLens(at: 5))
+    }
+
+    /// App bị tắt giữa chừng: lần mở sau nhặt lại video xem được, xoá file hỏng.
+    @MainActor
+    func testRecoversInterruptedRecording() async throws {
+        for url in CaptureStore.interruptedRecordings() { try FileManager.default.removeItem(at: url) }
+        let files = try await record(frames: 45, separate: false)
+        let video = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        let broken = FileManager.default.temporaryDirectory
+            .appendingPathComponent(MovieRecorder.filePrefix + UUID().uuidString).appendingPathExtension("mov")
+        try Data("hong".utf8).write(to: broken)
+
+        let found = CaptureStore.interruptedRecordings()
+        XCTAssertEqual(Set(found.map(\.lastPathComponent)), [video.lastPathComponent, broken.lastPathComponent])
+        let store = CaptureStore()
+        let before = store.items.count
+        let count = await store.recover(found)
+        XCTAssertEqual(count, 1)
+        XCTAssertEqual(store.items.count, before + 1)
+        XCTAssertNil(store.items.first?.assetID, "phai duoc dua vao Anh sau do")
+        XCTAssertTrue(CaptureStore.interruptedRecordings().isEmpty)
+        if let item = store.items.first { store.remove([item]) }
+    }
+
+    /// Làm đẹp phải chạy được và không làm sai màu da.
+    func testBeautyKeepsSkinColor() throws {
+        let buffer = try makeCameraBuffer(top: .skin, bottom: .skin)
+        let input = CIImage(cvPixelBuffer: buffer)
+        let face = DetectedFace(observation: VNFaceObservation(boundingBox: CGRect(x: 0.3, y: 0.4, width: 0.4, height: 0.25)))
+        let context = FrameProcessor.makeContext()
+        let params = BeautyParams(smoothing: 0.55, brightening: 0.25, slimming: 0.4, eyes: 0.4, teeth: 0.4)
+        let output = BeautyFilter().apply(to: input, faces: [face], params: params)
+        XCTAssertEqual(output.extent, input.extent)
+
+        let before = try XCTUnwrap(context.createCGImage(input, from: input.extent))
+        let after = try XCTUnwrap(context.createCGImage(output, from: input.extent))
+        let center = CGPoint(x: 540, y: 1920 * (1 - 0.525))
+        let a = pixel(before, at: center), b = pixel(after, at: center)
+        for (x, y) in zip(a, b) {
+            XCTAssertGreaterThanOrEqual(y + 2, x, "da khong duoc toi di: \(a) -> \(b)")
+            XCTAssertLessThan(y - x, 40, "da sang qua muc: \(a) -> \(b)")
+        }
+        let corner = CGPoint(x: 30, y: 30)
+        XCTAssertEqual(pixel(before, at: corner), pixel(after, at: corner), "ngoai khuon mat phai giu nguyen")
+    }
+
+    // MARK: - Quay và chụp với hình giả
+
+    private func makeProcessor() -> FrameProcessor {
+        FrameProcessor(ciContext: FrameProcessor.makeContext(), preview: PreviewRenderer(), queue: queue)
+    }
+
+    private func record(frames: Int, separate: Bool, pauseBetween: Range<Int>? = nil,
+                        settings: RenderSettings = RenderSettings(), backScale: Int = 1) async throws -> RecordedFiles {
+        let processor = makeProcessor()
+        processor.settings.set(settings)
+        let back = try makeCameraBuffer(top: .red, bottom: .blue, scale: backScale)
+        let front = try makeCameraBuffer(top: .green, bottom: .green)
+        let audio: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVNumberOfChannelsKey: 1,
+            AVSampleRateKey: 48_000,
+            AVEncoderBitRateKey: 96_000
+        ]
+        let startError: Error? = await withCheckedContinuation { continuation in
+            processor.startRecording(audioSettings: audio, fps: 30, separate: separate, frontFPS: 30) {
+                continuation.resume(returning: $0)
+            }
+        }
+        if let startError { throw startError }
+
+        for index in 0..<frames {
+            if index == pauseBetween?.lowerBound { processor.pauseRecording() }
+            if index == pauseBetween?.upperBound { processor.resumeRecording() }
+            let time = CMTime(value: 30_000 + CMTimeValue(index), timescale: 30)
+            let frontSample = try makeSample(front, at: time)
+            let backSample = try makeSample(back, at: time)
+            let audioSample = try makeSilence(at: time, duration: 1600)
+            queue.sync {
+                processor.handleVideo(frontSample, side: .front)
+                processor.handleVideo(backSample, side: .back)
+                processor.handleAudio(audioSample)
+            }
+            try await Task.sleep(nanoseconds: 60_000_000)
+            // Máy giả lập dựng hình chậm: đợi xong khung này để không bị bỏ khung.
+            while processor.inFlight.get() > 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+        }
+        return await withCheckedContinuation { continuation in
+            processor.stopRecording { continuation.resume(returning: $0) }
+        }
+    }
+
+    private func takePhoto() async throws -> Data {
+        let processor = makeProcessor()
+        let back = try makeCameraBuffer(top: .red, bottom: .blue)
+        let front = try makeCameraBuffer(top: .green, bottom: .green)
+        let time = CMTime(value: 30_000, timescale: 30)
+        let frontSample = try makeSample(front, at: time)
+        let backSample = try makeSample(back, at: time)
+        let data: Data? = await withCheckedContinuation { continuation in
+            processor.capturePhoto { continuation.resume(returning: $0) }
+            queue.async {
+                processor.handleVideo(frontSample, side: .front)
+                processor.handleVideo(backSample, side: .back)
+            }
+        }
+        return try XCTUnwrap(data)
+    }
+
+    // MARK: - Kiểm tra kết quả
+
+    private func checkVideo(_ url: URL, minimumDuration: Double) async throws {
+        let asset = AVURLAsset(url: url)
+        let (playable, duration) = try await asset.load(.isPlayable, .duration)
+        XCTAssertTrue(playable)
+        XCTAssertGreaterThan(duration.seconds, minimumDuration)
+        let video = try await asset.loadTracks(withMediaType: .video)
+        let size = try await XCTUnwrap(video.first).load(.naturalSize)
+        XCTAssertEqual(size, Canvas.size)
+        let audio = try await asset.loadTracks(withMediaType: .audio)
+        XCTAssertEqual(audio.count, 1, "thieu tieng")
+    }
+
+    private func frame(of url: URL) async throws -> CGImage {
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
+        generator.appliesPreferredTrackTransform = true
+        return try await generator.image(at: CMTime(value: 1, timescale: 2)).image
+    }
+
+    private enum Dominant: Int {
+        case red = 0, green = 1, blue = 2
+    }
+
+    private func assertComposite(_ image: CGImage, _ name: String) {
+        let pip = Canvas.pipRectTopLeft(center: Canvas.defaultPipCenter)
+        assertColor(image, at: CGPoint(x: 200, y: 100), is: .red, "\(name): phia tren")
+        assertColor(image, at: CGPoint(x: 200, y: 1800), is: .blue, "\(name): phia duoi")
+        assertColor(image, at: CGPoint(x: pip.midX, y: pip.midY), is: .green, "\(name): o nho")
+        // Quanh o nho khong co vien trang.
+        for edge in [CGPoint(x: pip.minX - 2, y: pip.midY), CGPoint(x: pip.maxX + 2, y: pip.midY),
+                     CGPoint(x: pip.midX, y: pip.minY - 2), CGPoint(x: pip.midX, y: pip.maxY + 2)] {
+            let rgb = pixel(image, at: edge)
+            XCTAssertLessThan(rgb.min() ?? 255, 120, "\(name): con vien quanh o nho \(rgb)")
+        }
+    }
+
+    private func assertColor(_ image: CGImage, at point: CGPoint, is expected: Dominant, _ name: String) {
+        let rgb = pixel(image, at: point)
+        let top = rgb.enumerated().max { $0.element < $1.element }
+        XCTAssertEqual(top?.offset, expected.rawValue, "\(name): mau \(rgb)")
+        XCTAssertGreaterThan(rgb[expected.rawValue], 150, "\(name): mau \(rgb)")
+    }
+
+    /// Màu tại một điểm (gốc trên-trái).
+    private func pixel(_ image: CGImage, at point: CGPoint) -> [Int] {
+        var data = [UInt8](repeating: 0, count: 4)
+        let context = CGContext(data: &data, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        context.interpolationQuality = .none
+        context.draw(image, in: CGRect(x: -point.x, y: point.y - CGFloat(image.height) + 1,
+                                       width: CGFloat(image.width), height: CGFloat(image.height)))
+        return data.prefix(3).map(Int.init)
+    }
+
+    // MARK: - Dữ liệu giả
+
+    private func makeCameraBuffer(top: YCC, bottom: YCC, scale: Int = 1) throws -> CVPixelBuffer {
+        let width = 1080 * scale, height = 1920 * scale
+        var created: CVPixelBuffer?
+        let attributes: [String: Any] = [
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+                            attributes as CFDictionary, &created)
+        let buffer = try XCTUnwrap(created)
+        CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+        CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+        CVPixelBufferLockBaseAddress(buffer, [])
+        defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+        let luma = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, 0)).assumingMemoryBound(to: UInt8.self)
+        let lumaStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
+        for row in 0..<height {
+            memset(luma + row * lumaStride, Int32(row < height / 2 ? top.y : bottom.y), width)
+        }
+        let chroma = try XCTUnwrap(CVPixelBufferGetBaseAddressOfPlane(buffer, 1)).assumingMemoryBound(to: UInt8.self)
+        let chromaStride = CVPixelBufferGetBytesPerRowOfPlane(buffer, 1)
+        for row in 0..<(height / 2) {
+            let color = row < height / 4 ? top : bottom
+            let line = chroma + row * chromaStride
+            for column in 0..<(width / 2) {
+                line[column * 2] = color.cb
+                line[column * 2 + 1] = color.cr
+            }
+        }
+        return buffer
+    }
+
+    private func makeSample(_ buffer: CVPixelBuffer, at time: CMTime) throws -> CMSampleBuffer {
+        var format: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer,
+                                                     formatDescriptionOut: &format)
+        var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30),
+                                        presentationTimeStamp: time, decodeTimeStamp: .invalid)
+        var sample: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer,
+                                                 formatDescription: try XCTUnwrap(format),
+                                                 sampleTiming: &timing, sampleBufferOut: &sample)
+        return try XCTUnwrap(sample)
+    }
+
+    /// Âm thanh im lặng 48 kHz, 1 kênh, 16 bit. `duration` tính bằng số mẫu.
+    private func makeSilence(at time: CMTime, duration: Int) throws -> CMSampleBuffer {
+        var description = AudioStreamBasicDescription(mSampleRate: 48_000, mFormatID: kAudioFormatLinearPCM,
+                                                      mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
+                                                      mBytesPerPacket: 2, mFramesPerPacket: 1, mBytesPerFrame: 2,
+                                                      mChannelsPerFrame: 1, mBitsPerChannel: 16, mReserved: 0)
+        var format: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(allocator: kCFAllocatorDefault, asbd: &description, layoutSize: 0, layout: nil,
+                                       magicCookieSize: 0, magicCookie: nil, extensions: nil,
+                                       formatDescriptionOut: &format)
+        var block: CMBlockBuffer?
+        let length = duration * 2
+        CMBlockBufferCreateWithMemoryBlock(allocator: kCFAllocatorDefault, memoryBlock: nil, blockLength: length,
+                                           blockAllocator: kCFAllocatorDefault, customBlockSource: nil,
+                                           offsetToData: 0, dataLength: length,
+                                           flags: kCMBlockBufferAssureMemoryNowFlag, blockBufferOut: &block)
+        let data = try XCTUnwrap(block)
+        CMBlockBufferFillDataBytes(with: 0, blockBuffer: data, offsetIntoDestination: 0, dataLength: length)
+        var sample: CMSampleBuffer?
+        CMAudioSampleBufferCreateReadyWithPacketDescriptions(allocator: kCFAllocatorDefault, dataBuffer: data,
+                                                             formatDescription: try XCTUnwrap(format),
+                                                             sampleCount: duration, presentationTimeStamp: time,
+                                                             packetDescriptions: nil, sampleBufferOut: &sample)
+        return try XCTUnwrap(sample)
+    }
+}

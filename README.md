@@ -1,0 +1,105 @@
+# DualCam — quay và chụp đồng thời cam trước + cam sau (iPhone)
+
+App iOS viết bằng Swift/SwiftUI cho iPhone 16 Pro Max (chạy được trên mọi iPhone hỗ trợ 2 camera cùng lúc: iPhone XS/XR trở lên, iOS 17+).
+
+## Tính năng
+
+| Tính năng | Cách làm |
+|---|---|
+| Quay/chụp **đồng thời cam sau + cam trước** | `AVCaptureMultiCamSession`, **Full HD 1080p 60 fps** (chạm nút `FHD · 60 FPS` để đổi 30/60). Nếu phần cứng không kham nổi thì tự hạ: 60/30 → 30 → 720p. Máy nóng: tự hạ 30 rồi 24 fps, **không hạ độ nét**. Camera ở khung lớn luôn đọc đủ chi tiết cảm biến; nếu máy kham được, camera sau lấy hình lớn hơn (tới 4K) rồi thu về Full HD cho nét, kèm tăng nét nhẹ; chỉ camera ở ô nhỏ mới chạy chế độ gộp điểm ảnh cho mát (bật LƯU RIÊNG thì cả hai cùng nét nếu máy kham được). Bật/tắt bằng **QUAY KÉP** |
+| 2 kiểu ghép | **Ô nhỏ** 3:4 ở góc trên phải (kéo đi đâu cũng được, chạm để đổi camera chính) và **Chia đôi** trên/dưới |
+| Quay video | Tạm dừng / tiếp tục (video vẫn liền một file), chụp ảnh nhanh khi đang quay, đồng hồ đỏ 00:00:00 |
+| **Làm mịn da** | Chỉ làm mịn vùng da mặt, giữ nét mắt, lông mày, môi; có "giữ cạnh" nên viền mũi, tóc, kính không bị nhoè. Thanh trượt 0–100. Mặc định chỉ bật cho cam trước; cam sau để nguyên cho nét |
+| **Làm sáng da** | Làm sáng riêng vùng mặt. Thanh trượt 0–100 |
+| **Thon mặt, to mắt, trắng răng** | Bóp nhẹ vùng hàm/má, phóng nhẹ quanh mắt, làm trắng phần sáng trong miệng khi miệng mở. Mỗi camera một mức làm đẹp riêng (chọn Cam trước / Cam sau trong bảng LÀM ĐẸP) |
+| **Ống kính thật** | Quay kép: từ **1×** trở lên dùng thẳng ống kính chính (nét và mát nhất); dưới 1× thì mở camera có ống góc siêu rộng, từ 5× thì mở cặp ống chính + tele nếu máy cho chạy cùng cam trước, không thì zoom số (đổi ống làm hình khựng khoảng nửa giây; đang quay thì giữ nguyên ống). Zoom tối đa 25× khi chụp, 15× khi quay |
+| **Lấy nét theo khuôn mặt** | Cả hai camera tự lấy nét và chỉnh sáng vào khuôn mặt lớn nhất (khỏi tối mặt khi ngược sáng). Chạm tay để lấy nét chỗ khác thì ưu tiên chỗ chạm 4 giây. Bật/tắt: **NÉT THEO MẶT** |
+| **Lưu riêng từng camera** | Bật **LƯU RIÊNG**: mỗi lần quay lưu 3 video (ghép, camera sau, camera trước), đã làm đẹp (nếu bật), có tiếng — tiện dựng phim sau. Máy nóng hơn và tốn bộ nhớ gấp ~2,5 lần |
+| **Chụp/quay bằng cử chỉ** | **CƯỜI ĐỂ CHỤP**: cười vào camera là chụp ảnh. **GIƠ TAY**: giơ bàn tay mở → đếm 3 giây rồi bắt đầu quay (hoặc chụp ở chế độ ẢNH); đang quay thì giơ tay lần nữa để dừng. Phải hạ tay / thôi cười rồi mới kích hoạt lại |
+| **Xem lại trong app** | Chạm ảnh nhỏ góc dưới: ảnh/video xếp dạng ô 3 cột, chạm một ô để mở lớn rồi vuốt qua lại, phát video, **cắt** đầu/đuôi (lưu thành video mới, không giảm chất lượng), chia sẻ, xoá (khỏi DualCam hoặc cả Thư viện Ảnh). **Giữ một ô** để tích chọn nhiều mục rồi chia sẻ hoặc xoá cùng lúc |
+| **Nhận diện khuôn mặt siêu nhạy** | Vision revision 3 (bắt được mặt nhỏ, nghiêng, xoay) chạy liên tục trên **cả 2 camera** (khoảng 30 lần/giây ở khung lớn đang làm đẹp, 15 lần/giây ở chỗ khác), ngưỡng tin cậy thấp, bám theo từng khuôn mặt và làm mượt (di chuyển nhanh thì bám ngay, đứng yên thì không rung), giữ khung thêm vài frame khi mất dấu để không nhấp nháy |
+| Bộ lọc màu | Gốc, Tươi, Ấm, Lạnh, Đen trắng, Hoài cổ |
+| Xem trước = kết quả | Màn hình hiển thị đúng khung sẽ lưu (khung vàng quanh mặt chỉ hiện trên màn hình, không ghi vào ảnh/video) |
+| Lưu | Ảnh JPEG và video HEVC 1080×1920 60 fps (~20 Mbps) có tiếng, lưu thẳng vào app Ảnh |
+| Tối ưu iPhone 16 Pro Max | Camera xuất YUV 4:2:0 (nhẹ hơn BGRA), mỗi khung chỉ dựng **một lần** trên GPU rồi dùng chung cho màn hình, video và ảnh; bộ mã hoá HEVC phần cứng; **nút Camera Control** và nút âm lượng dùng làm nút chụp/quay; trượt nhẹ Camera Control để zoom (iOS 18) |
+| Khác | Chạm để lấy nét + đo sáng, hẹn giờ 3s/10s, zoom cam sau bằng nút, **vòng xoay** như app Camera hoặc chụm hai ngón, đèn, bù phơi sáng ±2 EV, chống rung (bật sẵn), lưới 3×3, lật cam trước như gương, đếm số khuôn mặt |
+
+## Cấu trúc mã
+
+```
+project.yml                 cấu hình dự án (XcodeGen tạo ra DualCam.xcodeproj)
+.github/workflows/          build trên máy Mac của GitHub, xuất file IPA
+DualCam/
+  DualCamApp.swift          điểm khởi động app
+  ContentView.swift         giao diện (tiếng Việt)
+  ZoomControl.swift         hàng nút zoom và vòng xoay zoom
+  CameraModel.swift         trạng thái giao diện, nút chụp/quay
+  MultiCamCapture.swift     mở cam sau + cam trước + micro cùng lúc
+  FrameProcessor.swift      xử lý từng khung: nhận diện mặt → làm mịn → lọc màu → ghép
+  FaceDetector.swift        nhận diện + bám theo khuôn mặt
+  BeautyFilter.swift        làm mịn/làm sáng da, bộ lọc màu, khung khuôn mặt
+  FrameCompositor.swift     ghép 2 camera (PiP / chia đôi)
+  MovieRecorder.swift       ghi video + âm thanh
+  PhotoLibrary.swift        lưu vào app Ảnh
+  PreviewView.swift         hiển thị khung đã ghép (AVSampleBufferDisplayLayer) + khung khuôn mặt
+```
+
+## Cài lên iPhone
+
+App iPhone chỉ build được bằng Xcode trên macOS. Có 2 cách:
+
+### Cách 1 — Không có Mac (dùng máy Windows hiện tại)
+
+1. Tạo tài khoản GitHub (miễn phí), tạo một repository **riêng tư** và đẩy toàn bộ thư mục này lên nhánh `main`.
+2. GitHub sẽ tự build trên máy Mac của họ (tab **Actions** → "Build iOS IPA", khoảng 5–10 phút).
+   Repo riêng tư có 2.000 phút miễn phí/tháng, nhưng phút macOS tính gấp 10 lần, nên dùng được khoảng 20 lần build mỗi tháng.
+3. Mở lần chạy vừa xong → mục **Artifacts** → tải `DualCam-unsigned-ipa` (file zip chứa `DualCam-unsigned.ipa`).
+4. Trên Windows cần **iTunes** bản tải từ trang Apple (Impactor dùng driver của iTunes để nói chuyện với iPhone) và **Impactor** —
+   công cụ cài app mã nguồn mở (MIT): https://github.com/CLARATION/Impactor/releases (tải `Impactor-windows-x86_64-portable.exe`,
+   chạy ngay không cần cài). File không có chữ ký số; nên đối chiếu mã SHA256 với số GitHub ghi ở trang phát hành trước khi chạy.
+5. Cắm iPhone vào máy tính bằng cáp, mở khoá iPhone, bấm **Tin cậy máy tính này** nếu được hỏi.
+6. Mở Impactor → đăng nhập Apple ID (nên dùng Apple ID phụ) → nhập mã xác minh gửi về iPhone →
+   chọn file `DualCam-unsigned.ipa` → cài. Impactor tự ký app bằng Apple ID đó.
+7. Trên iPhone:
+   - **Cài đặt → Cài đặt chung → VPN & Quản lý thiết bị** → chọn Apple ID của bạn → **Tin cậy**.
+   - **Cài đặt → Quyền riêng tư & Bảo mật → Chế độ nhà phát triển** → bật, khởi động lại máy, xác nhận **Bật**.
+8. Mở DualCam, cho phép Camera, Micro, Ảnh.
+
+> Với Apple ID miễn phí, app chạy được **7 ngày**, sau đó cài lại bằng Impactor (dữ liệu không mất).
+> Apple ID miễn phí cài được tối đa 3 app tự ký cùng lúc.
+> Tài khoản Apple Developer (99 USD/năm) cho chạy 1 năm và cài qua TestFlight.
+
+### Cách 2 — Có máy Mac
+
+```bash
+brew install xcodegen
+cd "App camera"
+xcodegen generate
+open DualCam.xcodeproj
+```
+
+Trong Xcode: chọn target **DualCam** → **Signing & Capabilities** → chọn Team (Apple ID của bạn); nếu báo trùng thì đổi Bundle Identifier (ví dụ `vn.tenban.dualcam`). Cắm iPhone, chọn iPhone làm đích rồi bấm ▶︎.
+
+## Cách dùng
+
+Bố cục giống app Camera của iPhone:
+
+- **Thanh trên, bên trái**: bật/tắt khung khuôn mặt · `FHD · 60 FPS` (chạm để đổi 30/60, không đổi được khi đang quay) · số khuôn mặt (ô vàng).
+- **Thanh trên, bên phải**: ⚡ đèn · **nút 9 chấm** mở bảng điều khiển chứa mọi công cụ:
+  - LÀM ĐẸP (mịn da, sáng da, thon mặt, to mắt, trắng răng — riêng từng camera) · BỘ LỌC · HẸN GIỜ (tắt → 3s → 10s) · **QUAY KÉP** · Ô NHỎ/CHIA ĐÔI
+  - ĐÈN · PHƠI SÁNG · CHỐNG RUNG · 60 FPS · KHUÔN MẶT · LƯỚI · GƯƠNG · NÉT THEO MẶT · LƯU RIÊNG · CƯỜI ĐỂ CHỤP · GIƠ TAY
+  - **Tự đo máy** (cuối bảng): tự quay thử ~4 phút để đo số hình/giây và độ nóng, video thử bị xoá ngay, đo xong camera tự tắt
+  - Trong LÀM ĐẸP và BỘ LỌC, chạm `‹` để quay lại bảng. Chạm nút 9 chấm hoặc khung hình để đóng.
+- **Chạm vào khung hình** để lấy nét và đo sáng chỗ đó (ô vuông vàng).
+- **Hàng zoom** `0,5 · 1 · 2 · 5` phía trên nút quay (máy không có góc siêu rộng/tele: `1 · 2 · 3 · 5`): chạm để nhảy tới mốc; **giữ nhẹ một con số** để vòng xoay hiện ra rồi vuốt trái/phải để chỉnh chính xác (kéo ngang luôn cũng được); một lần vuốt 70% bề ngang màn hình là đi hết từ 0,5x tới 15x, nhấc tay ở đâu đứng ở đó rồi vòng tự đóng. Chụm/mở hai ngón cũng zoom được.
+- **Nút tròn lớn**, **nút Camera Control** hoặc **nút âm lượng**: đỏ = quay video, trắng = chụp ảnh. Đang đếm ngược hẹn giờ thì bấm lần nữa để huỷ.
+- **Khi đang quay**: đồng hồ đỏ góc trên trái · nút ⏸ tạm dừng (bên trái) · nút ■ dừng (giữa) · nút trắng chụp nhanh (bên phải).
+- **Thanh dưới**: ảnh vừa chụp (chạm để xem lại, cắt, chia sẻ, xoá) · `VIDEO | ẢNH` · đổi camera.
+- **Ô nhỏ**: kéo để di chuyển, chạm để đổi camera chính.
+
+## Giới hạn hiện tại
+
+- Ảnh chụp lấy từ luồng video 1080p (khung ghép 1080×1920), không phải ảnh 48MP; đây là giới hạn khi chạy 2 camera cùng lúc.
+- App khoá màn hình dọc.
+- Ống 0,5× và 5× thật chỉ có khi máy chạy được camera nhiều ống kính cùng cam trước; nếu không, app dùng ống chính và zoom số.
+- Quay dài: khi iPhone còn dưới ~500 MB, app tự dừng và lưu video. App bị tắt giữa chừng thì lần mở sau tự khôi phục phần đã quay.

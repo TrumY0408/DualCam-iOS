@@ -1,0 +1,60 @@
+# Build app trên máy Mac của GitHub (không cần Mac riêng) và xuất file IPA chưa ký.
+# Tải IPA ở mục "Artifacts" của lần chạy, rồi cài vào iPhone bằng Sideloadly (xem README.md).
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    # Máy Mac Intel: máy Mac ARM (macos-latest) của GitHub hay thiếu, job chờ mãi không có máy nhận.
+    runs-on: macos-26-intel
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Phiên bản Xcode
+        run: xcodebuild -version
+
+      # Bản phát hành chính thức, kiểm tra mã băm trước khi chạy. (brew phải tự dịch mã, mất 5-10 phút.)
+      - name: Cài XcodeGen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          if "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version; then
+            echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          else
+            brew install xcodegen
+          fi
+
+      - name: Tạo DualCam.xcodeproj
+        run: xcodegen generate
+
+      - name: Build (không ký)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project DualCam.xcodeproj \
+            -scheme DualCam \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Đóng gói IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/DualCam.app Payload/
+          zip -qry DualCam-unsigned.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DualCam-unsigned-ipa
+          path: DualCam-unsigned.ipa

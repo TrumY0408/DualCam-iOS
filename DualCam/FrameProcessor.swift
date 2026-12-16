@@ -1,0 +1,538 @@
+import AVFoundation
+import CoreImage
+import ImageIO
+import Metal
+
+/// Các file của một lần quay: video ghép, và (nếu bật "Lưu riêng") video riêng từng camera.
+struct RecordedFiles {
+    var main: URL?
+    var back: URL?
+    var front: URL?
+    /// Vì sao không có video ghép (khi `main` nil).
+    var problem: String?
+}
+
+/// Trái tim của app: nhận khung hình 2 camera, nhận diện mặt, làm đẹp, lọc màu, ghép khung,
+/// rồi đẩy ra màn hình xem trước, video đang quay và ảnh chụp.
+///
+/// Tối ưu cho 60 fps:
+/// - mỗi frame chỉ dựng khung ghép MỘT LẦN; xem trước, video và ảnh đều dùng lại buffer đó,
+/// - camera ở ô nhỏ được thu nhỏ trước khi làm đẹp; camera sau lấy hình lớn hơn Full HD cũng được thu về
+///   Full HD ngay từ đầu (chất lượng cao), nên nét hơn mà các bước sau không nặng thêm,
+/// - hàng đợi camera (`queue`) chỉ nhận khung rồi trả về ngay, nhờ vậy camera không bị rớt hình;
+///   dựng hình nằm ở `renderQueue`; chờ GPU xong, ghi video và hiện hình nằm ở `outputQueue`.
+///   Tối đa 3 khung xử lý cùng lúc, quá thì bỏ khung để không trễ dần,
+/// - lưu riêng: camera nào không cần làm đẹp / lọc màu thì ghi thẳng khung gốc, không dựng lại.
+final class FrameProcessor {
+    let settings = Locked(RenderSettings())
+    let backFaces = FaceDetector(label: "back")
+    let frontFaces = FaceDetector(label: "front")
+    let gestures = GestureDetector()
+
+    /// Gọi vài lần mỗi giây với (số mặt cam sau, số mặt cam trước).
+    var onFaceCount: ((Int, Int) -> Void)?
+    /// Gọi ~4 lần mỗi giây: điểm cần lấy nét (khuôn mặt lớn nhất, toạ độ ảnh dọc gốc trên-trái)
+    /// của từng camera đang hiện; nil khi camera đó không còn thấy mặt.
+    var onFaceFocus: ((CameraSide, CGPoint?) -> Void)?
+    /// Máy chỉ chạy 1 camera mỗi lần: dựng khung theo camera nào đang gửi hình.
+    /// Đặt một lần trước khi camera chạy.
+    var singleCameraMode = false
+
+    let stats = FrameStats()
+
+    private let ciContext: CIContext
+    private let preview: PreviewRenderer
+    private let queue: DispatchQueue
+    private let renderQueue = DispatchQueue(label: "dualcam.render", qos: .userInteractive)
+    private let outputQueue = DispatchQueue(label: "dualcam.output", qos: .userInteractive)
+    private let compositor = FrameCompositor()
+    private let beauty = BeautyFilter()
+    private let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    private let canvasRect = CGRect(origin: .zero, size: Canvas.size)
+
+    // Chỉ truy cập trên `queue`.
+    private var latestFront: CVPixelBuffer?
+    private var latestFrontTime = CMTime.invalid
+
+    // Chỉ truy cập trên `renderQueue`.
+    private var lastFrontSaved = CMTime.invalid
+    /// Khung camera trước đã dựng gần nhất khi lưu riêng (camera trước chạy chậm hơn camera sau).
+    private var lastFrontImage: CIImage?
+    /// Đang ghi thêm file riêng từng camera.
+    private var separateActive = false
+    private var photoRequest: ((Data?) -> Void)?
+    private var framePool: CVPixelBufferPool?
+    private var backPool: CVPixelBufferPool?
+    private var frontPool: CVPixelBufferPool?
+    private var frameCounter = 0
+    private var lastMarks = FaceMarks()
+
+    // Chỉ truy cập trên `outputQueue`.
+    private var recorder: MovieRecorder?
+    private var backRecorder: MovieRecorder?
+    private var frontRecorder: MovieRecorder?
+
+    /// Mức nóng của máy: 1 = bình thường, lớn hơn = nhận diện mặt thưa đi bấy nhiêu lần.
+    private let detectionSlowdown = Locked(1.0)
+    /// Số khung đang xử lý.
+    let inFlight = Locked(0)
+    private let maxInFlight = 3
+
+    /// Bộ dựng hình dùng GPU. Không đổi không gian màu: xử lý thẳng màu camera, bớt hai lần quy đổi
+    /// cho mỗi điểm ảnh.
+    static func makeContext() -> CIContext {
+        let options: [CIContextOption: Any] = [.cacheIntermediates: false, .workingColorSpace: NSNull()]
+        guard let device = MTLCreateSystemDefaultDevice() else { return CIContext(options: options) }
+        return CIContext(mtlDevice: device, options: options)
+    }
+
+    init(ciContext: CIContext, preview: PreviewRenderer, queue: DispatchQueue) {
+        self.ciContext = ciContext
+        self.preview = preview
+        self.queue = queue
+    }
+
+    // MARK: - Đầu vào từ camera
+
+    func handleVideo(_ sampleBuffer: CMSampleBuffer, side: CameraSide) {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let s = settings.get()
+        let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        let visible = Self.isVisible(side, s)
+        if visible { gestures.submit(pixelBuffer, side: side) }
+        // Đang làm đẹp ở khung lớn: nhận diện ~30 lần/giây để bám sát mặt. Còn lại (ô nhỏ, hoặc chỉ để vẽ
+        // khung và lấy nét) ~15 lần/giây. Máy ấm lên thì thưa dần. Không ai dùng tới thì không chạy.
+        let isLarge = s.layout == .split || (side == .back) == s.backIsMain
+        let interval = (isLarge && s.beauty(for: side).isActive ? 0.03 : 0.06) * detectionSlowdown.get()
+        let wantsFaces = visible && Self.needsFaces(side, s)
+        switch side {
+        case .front:
+            if wantsFaces { frontFaces.submit(pixelBuffer, interval: interval) }
+            if singleCameraMode {
+                // Bỏ khung của camera vừa tắt (lúc đang đổi camera) để không chèn khung đen.
+                if visible {
+                    render(back: nil, front: pixelBuffer, frontTime: time, time: time, settings: s)
+                }
+            } else {
+                latestFront = pixelBuffer
+                latestFrontTime = time
+            }
+        case .back:
+            // Cam sau làm "nhịp": mỗi khung cam sau tạo ra một khung ghép.
+            if wantsFaces { backFaces.submit(pixelBuffer, interval: interval) }
+            if !singleCameraMode || visible {
+                render(back: pixelBuffer,
+                       front: singleCameraMode ? nil : latestFront,
+                       frontTime: latestFrontTime,
+                       time: time,
+                       settings: s)
+            }
+        }
+    }
+
+    func handleAudio(_ sampleBuffer: CMSampleBuffer) {
+        outputQueue.async {
+            self.recorder?.appendAudio(sampleBuffer)
+            self.backRecorder?.appendAudio(sampleBuffer)
+            self.frontRecorder?.appendAudio(sampleBuffer)
+        }
+    }
+
+    /// Camera có đang hiện trên khung không (tắt quay kép thì chỉ camera chính hiện).
+    private static func isVisible(_ side: CameraSide, _ s: RenderSettings) -> Bool {
+        s.dualCapture || (side == .back) == s.backIsMain
+    }
+
+    private static func needsFaces(_ side: CameraSide, _ s: RenderSettings) -> Bool {
+        s.beauty(for: side).isActive || s.showFaceBoxes || s.faceFocus
+    }
+
+    // MARK: - Ghép và xuất khung
+
+    private func render(back backBuffer: CVPixelBuffer?, front frontBuffer: CVPixelBuffer?,
+                        frontTime: CMTime, time: CMTime, settings s: RenderSettings) {
+        guard takeSlot() else {
+            stats.skipped()
+            return
+        }
+        renderQueue.async {
+            self.renderFrame(back: backBuffer, front: frontBuffer, frontTime: frontTime, time: time, settings: s)
+        }
+    }
+
+    /// Dựng một khung (trên `renderQueue`). Phải trả lại chỗ bằng `freeSlot` ở mọi nhánh.
+    private func renderFrame(back backBuffer: CVPixelBuffer?, front frontBuffer: CVPixelBuffer?,
+                             frontTime: CMTime, time: CMTime, settings s: RenderSettings) {
+        let started = CFAbsoluteTimeGetCurrent()
+        backFaces.wantsLandmarks.set(s.beautyBack.isActive)
+        frontFaces.wantsLandmarks.set(s.beautyFront.isActive)
+
+        let showBack = Self.isVisible(.back, s)
+        let showFront = Self.isVisible(.front, s)
+        let backFaceList: [DetectedFace] = showBack && Self.needsFaces(.back, s) ? backFaces.faces : []
+        let frontFaceList: [DetectedFace] = showFront && Self.needsFaces(.front, s) ? frontFaces.faces : []
+
+        var back: CIImage?
+        var front: CIImage?
+        if separateActive {
+            // Lưu riêng: mỗi camera thành một khung đủ 1080x1920, ghi file, rồi dùng lại cho khung ghép.
+            // Hai camera dựng cùng lúc; mỗi khung camera trước chỉ dựng và ghi một lần.
+            let frontIsNew = frontTime.isValid
+                && (!lastFrontSaved.isValid || CMTimeCompare(frontTime, lastFrontSaved) > 0)
+            var backFile: CameraFrame?
+            if showBack, let backBuffer {
+                backFile = cameraFrame(backBuffer, side: .back, faces: backFaceList, beauty: s.beautyBack,
+                                       filter: s.colorFilter, pool: &backPool)
+            }
+            var frontFile: CameraFrame?
+            if showFront, frontIsNew, let frontBuffer {
+                frontFile = cameraFrame(frontBuffer, side: .front, faces: frontFaceList, beauty: s.beautyFront,
+                                        filter: s.colorFilter, pool: &frontPool)
+            }
+            if let backFile, backFile.wait() {
+                outputQueue.async { self.backRecorder?.appendPixelBuffer(backFile.buffer, at: time) }
+                back = CIImage(cvPixelBuffer: backFile.buffer)
+            } else if showBack {
+                back = backBuffer.map { CIImage(cvPixelBuffer: $0) }
+            }
+            if let frontFile, frontFile.wait() {
+                outputQueue.async { self.frontRecorder?.appendPixelBuffer(frontFile.buffer, at: frontTime) }
+                lastFrontSaved = frontTime
+                lastFrontImage = CIImage(cvPixelBuffer: frontFile.buffer)
+            }
+            if showFront { front = lastFrontImage ?? frontBuffer.map { CIImage(cvPixelBuffer: $0) } }
+        } else {
+            if showBack, let backBuffer {
+                back = process(cameraImage(backBuffer, side: .back, settings: s), faces: backFaceList,
+                               beauty: s.beautyBack, filter: s.colorFilter)
+            }
+            if showFront, let frontBuffer {
+                front = process(cameraImage(frontBuffer, side: .front, settings: s), faces: frontFaceList,
+                                beauty: s.beautyFront, filter: s.colorFilter)
+            }
+        }
+
+        // Dựng khung ghép một lần duy nhất; GPU làm việc trong lúc khung kế tiếp được chuẩn bị.
+        let composite = compositor.compose(back: back, front: front, settings: s)
+        guard let frame = makeBuffer(pool: &framePool, minimumCount: 8),
+              let task = startRender(composite, to: frame) else {
+            freeSlot()
+            return
+        }
+        let prepared = CFAbsoluteTimeGetCurrent()
+        let photo = photoRequest
+        photoRequest = nil
+
+        outputQueue.async {
+            let finished = (try? task.waitUntilCompleted()) != nil
+            // Giữ khung camera tới khi GPU đọc xong, tránh bị camera ghi đè giữa chừng.
+            withExtendedLifetime((backBuffer, frontBuffer)) {}
+            self.freeSlot()
+            guard finished else {
+                photo?(nil)
+                return
+            }
+            self.recorder?.appendPixelBuffer(frame, at: time)
+            self.preview.enqueue(frame, at: time)
+            self.stats.rendered(prepare: prepared - started,
+                                total: CFAbsoluteTimeGetCurrent() - started,
+                                recording: self.recorder != nil)
+            if let photo { self.encodePhoto(frame, completion: photo) }
+        }
+
+        // Khung khuôn mặt: chỉ báo giao diện khi có thay đổi.
+        var marks = FaceMarks()
+        if s.showFaceBoxes {
+            var extents: [CameraSide: CGRect] = [:]
+            if let back { extents[.back] = back.extent }
+            if let front { extents[.front] = front.extent }
+            marks = compositor.faceMarks(faces: [.back: backFaceList, .front: frontFaceList],
+                                         extents: extents, settings: s)
+        }
+        if marks != lastMarks {
+            lastMarks = marks
+            let preview = self.preview
+            DispatchQueue.main.async { preview.show(marks) }
+        }
+
+        frameCounter += 1
+        if frameCounter % 10 == 0 {
+            onFaceCount?(backFaceList.count, frontFaceList.count)
+        }
+        if frameCounter % 60 == 0 {
+            switch ProcessInfo.processInfo.thermalState {
+            case .nominal: detectionSlowdown.set(1)
+            case .fair: detectionSlowdown.set(1.5)
+            default: detectionSlowdown.set(2.5)
+            }
+        }
+        // Lấy nét + đo sáng theo khuôn mặt (~4 lần mỗi giây).
+        if s.faceFocus, frameCounter % 15 == 0 {
+            if showBack { onFaceFocus?(.back, Self.focusPoint(backFaceList)) }
+            if showFront { onFaceFocus?(.front, Self.focusPoint(frontFaceList)) }
+        }
+    }
+
+    private func takeSlot() -> Bool {
+        var granted = false
+        inFlight.mutate { count in
+            if count < maxInFlight {
+                count += 1
+                granted = true
+            }
+        }
+        return granted
+    }
+
+    private func freeSlot() {
+        inFlight.mutate { $0 -= 1 }
+    }
+
+    /// Giao việc dựng hình cho GPU rồi trả về ngay (không chờ xong).
+    private func startRender(_ image: CIImage, to buffer: CVPixelBuffer) -> CIRenderTask? {
+        let destination = CIRenderDestination(pixelBuffer: buffer)
+        // Giữ nguyên màu của camera, không đổi không gian màu.
+        destination.colorSpace = nil
+        return try? ciContext.startTask(toRender: image.cropped(to: canvasRect), to: destination)
+    }
+
+    private func encodePhoto(_ frame: CVPixelBuffer, completion: @escaping (Data?) -> Void) {
+        let context = ciContext
+        let space = colorSpace
+        DispatchQueue.global(qos: .userInitiated).async {
+            let options: [CIImageRepresentationOption: Any] = [
+                CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.95
+            ]
+            completion(context.jpegRepresentation(of: CIImage(cvPixelBuffer: frame), colorSpace: space, options: options))
+        }
+    }
+
+    /// Ảnh gốc của một camera; nếu nó chỉ hiện nhỏ trên khung thì thu nhỏ trước khi xử lý.
+    private func cameraImage(_ buffer: CVPixelBuffer, side: CameraSide, settings s: RenderSettings) -> CIImage {
+        let image = CIImage(cvPixelBuffer: buffer)
+        let e = image.extent
+        let scale = compositor.displayScale(of: side, extent: e, settings: s)
+        let isLarge = e.width * scale >= canvasRect.width * 0.9
+        let sized = scale > 0 && scale < (isLarge ? 0.99 : 0.75) ? Self.shrink(image, by: scale, best: isLarge) : image
+        return isLarge && side == .back ? Self.sharpen(sized, oversampled: scale < 0.99) : sized
+    }
+
+    /// `best`: lấy đủ mọi điểm ảnh gốc khi thu nhỏ (cho khung lớn); ô nhỏ thì cách nhanh là đủ.
+    private static func shrink(_ image: CIImage, by scale: CGFloat, best: Bool) -> CIImage {
+        let e = image.extent
+        return image
+            .transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: best)
+            .cropped(to: CGRect(x: 0, y: 0, width: (e.width * scale).rounded(), height: (e.height * scale).rounded()))
+    }
+
+    /// Tăng nét nhẹ phần sáng tối, như app Camera. Chạy trước bước làm đẹp để da vẫn mịn khi bật. Hình thu
+    /// nhỏ từ khung lớn vốn đã nét nên chỉ cần ít.
+    private static func sharpen(_ image: CIImage, oversampled: Bool) -> CIImage {
+        image.clampedToExtent()
+            .applyingFilter("CISharpenLuminance", parameters: [
+                kCIInputRadiusKey: 1.2,
+                kCIInputSharpnessKey: oversampled ? 0.3 : 0.5
+            ])
+            .cropped(to: image.extent)
+    }
+
+    private func process(_ image: CIImage, faces: [DetectedFace], beauty params: BeautyParams,
+                         filter: ColorFilter) -> CIImage {
+        let beautified = beauty.apply(to: image, faces: faces, params: params)
+        return ColorFilterRenderer.apply(filter, to: beautified)
+    }
+
+    /// Điểm lấy nét: vùng mắt của khuôn mặt lớn nhất (ảnh dọc, gốc trên-trái).
+    private static func focusPoint(_ faces: [DetectedFace]) -> CGPoint? {
+        guard let face = faces.max(by: {
+            $0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height
+        }) else { return nil }
+        let box = face.boundingBox
+        return CGPoint(x: box.midX, y: 1 - (box.minY + box.height * 0.6))
+    }
+
+    /// Khung của một camera để ghi file riêng. `task` nil = khung gốc của camera, không phải chờ GPU.
+    private struct CameraFrame {
+        let buffer: CVPixelBuffer
+        let task: CIRenderTask?
+
+        func wait() -> Bool {
+            guard let task else { return true }
+            return (try? task.waitUntilCompleted()) != nil
+        }
+    }
+
+    /// Camera trước không có mặt để làm đẹp và không lọc màu: dùng luôn khung gốc của camera. Ngược lại dựng khung
+    /// đã xử lý, cùng kiểu điểm ảnh với camera để file không bị đổi kiểu giữa chừng.
+    private func cameraFrame(_ buffer: CVPixelBuffer, side: CameraSide, faces: [DetectedFace], beauty params: BeautyParams,
+                             filter: ColorFilter, pool: inout CVPixelBufferPool?) -> CameraFrame? {
+        if side == .front, filter == .original, faces.isEmpty || !params.isActive, Self.matchesRecording(buffer) {
+            return CameraFrame(buffer: buffer, task: nil)
+        }
+        var source = CIImage(cvPixelBuffer: buffer)
+        let scale = max(canvasRect.width / source.extent.width, canvasRect.height / source.extent.height)
+        if scale < 0.99 { source = Self.shrink(source, by: scale, best: true) }
+        if side == .back { source = Self.sharpen(source, oversampled: scale < 0.99) }
+        let image = process(source, faces: faces, beauty: params, filter: filter)
+        return renderCamera(image, pool: &pool)
+    }
+
+    /// Khung gốc có đúng kích thước, kiểu điểm ảnh và hệ màu của file riêng không.
+    private static func matchesRecording(_ buffer: CVPixelBuffer) -> Bool {
+        guard CVPixelBufferGetPixelFormatType(buffer) == MovieRecorder.cameraPixelFormat,
+              CVPixelBufferGetWidth(buffer) == Int(Canvas.size.width),
+              CVPixelBufferGetHeight(buffer) == Int(Canvas.size.height),
+              let primaries = CVBufferCopyAttachment(buffer, kCVImageBufferColorPrimariesKey, nil) else { return false }
+        return CFEqual(primaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
+    }
+
+    /// Dựng ảnh một camera (đã làm đẹp) vào buffer 1080x1920 để ghi file riêng.
+    private func renderCamera(_ image: CIImage, pool: inout CVPixelBufferPool?) -> CameraFrame? {
+        let e = image.extent
+        guard e.width > 0, e.height > 0,
+              let buffer = makeBuffer(pool: &pool, minimumCount: 6, format: MovieRecorder.cameraPixelFormat) else { return nil }
+        // Camera chạy 720p thì phóng lên cho đúng khung 1080x1920.
+        let s = max(canvasRect.width / e.width, canvasRect.height / e.height)
+        let fitted = image.transformed(by: CGAffineTransform(a: s, b: 0, c: 0, d: s,
+                                                             tx: canvasRect.midX - e.midX * s,
+                                                             ty: canvasRect.midY - e.midY * s))
+        return startRender(fitted, to: buffer).map { CameraFrame(buffer: buffer, task: $0) }
+    }
+
+    /// Buffer 1080x1920 dùng lại liên tục (IOSurface, GPU ghi trực tiếp, bộ mã hoá đọc trực tiếp). Cùng kiểu
+    /// điểm ảnh với camera: nhẹ hơn BGRA ~60% bộ nhớ, và bộ mã hoá khỏi phải đổi kiểu lần nữa.
+    private func makeBuffer(pool: inout CVPixelBufferPool?, minimumCount: Int,
+                            format: OSType = MovieRecorder.cameraPixelFormat) -> CVPixelBuffer? {
+        if pool == nil {
+            let bufferAttributes: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: format,
+                kCVPixelBufferWidthKey as String: Int(Canvas.size.width),
+                kCVPixelBufferHeightKey as String: Int(Canvas.size.height),
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+                kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()
+            ]
+            let poolAttributes: [String: Any] = [
+                kCVPixelBufferPoolMinimumBufferCountKey as String: minimumCount
+            ]
+            var created: CVPixelBufferPool?
+            CVPixelBufferPoolCreate(kCFAllocatorDefault,
+                                    poolAttributes as CFDictionary,
+                                    bufferAttributes as CFDictionary,
+                                    &created)
+            pool = created
+        }
+        guard let pool else { return nil }
+        var buffer: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+        if let buffer {
+            // Cùng hệ màu với camera (BT.709): màn hình, video và ảnh hiện giống nhau.
+            CVBufferSetAttachment(buffer, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(buffer, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2, .shouldPropagate)
+            CVBufferSetAttachment(buffer, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        }
+        return buffer
+    }
+
+    // MARK: - Chụp ảnh / quay video (gọi từ giao diện)
+
+    /// Chụp khung ghép kế tiếp, trả về dữ liệu JPEG.
+    func capturePhoto(completion: @escaping (Data?) -> Void) {
+        renderQueue.async {
+            self.photoRequest = completion
+        }
+    }
+
+    /// Bắt đầu quay. `separate` = ghi thêm 2 file riêng cho camera sau và camera trước.
+    func startRecording(audioSettings: [String: Any]?, fps: Int, separate: Bool, frontFPS: Int,
+                        completion: @escaping (Error?) -> Void) {
+        outputQueue.async {
+            do {
+                self.recorder = try MovieRecorder.open(size: Canvas.size, fps: fps, audioSettings: audioSettings)
+                if separate {
+                    // File riêng không được thì vẫn quay video ghép bình thường.
+                    self.backRecorder = try? MovieRecorder.open(size: Canvas.size, fps: fps, audioSettings: audioSettings,
+                                                                bitRate: fps > 30 ? 16_000_000 : 10_000_000,
+                                                                pixelFormat: MovieRecorder.cameraPixelFormat)
+                    self.frontRecorder = try? MovieRecorder.open(size: Canvas.size, fps: frontFPS, audioSettings: audioSettings,
+                                                                 bitRate: frontFPS > 30 ? 16_000_000 : 10_000_000,
+                                                                 pixelFormat: MovieRecorder.cameraPixelFormat)
+                    let ready = self.backRecorder != nil || self.frontRecorder != nil
+                    self.renderQueue.async {
+                        self.lastFrontSaved = .invalid
+                        self.lastFrontImage = nil
+                        self.separateActive = ready
+                    }
+                }
+                completion(nil)
+            } catch {
+                self.recorder = nil
+                self.backRecorder = nil
+                self.frontRecorder = nil
+                completion(error)
+            }
+        }
+    }
+
+    func pauseRecording() {
+        outputQueue.async {
+            self.recorder?.pause()
+            self.backRecorder?.pause()
+            self.frontRecorder?.pause()
+        }
+    }
+
+    func resumeRecording() {
+        outputQueue.async {
+            self.recorder?.resume()
+            self.backRecorder?.resume()
+            self.frontRecorder?.resume()
+        }
+    }
+
+    /// Dừng quay, trả về các file video tạm (nil nếu file đó lỗi).
+    func stopRecording(completion: @escaping (RecordedFiles) -> Void) {
+        outputQueue.async {
+            guard let main = self.recorder else {
+                completion(RecordedFiles(problem: "chưa bắt đầu ghi"))
+                return
+            }
+            let back = self.backRecorder
+            let front = self.frontRecorder
+            self.recorder = nil
+            self.backRecorder = nil
+            self.frontRecorder = nil
+            self.renderQueue.async {
+                self.separateActive = false
+                self.lastFrontImage = nil
+            }
+
+            let result = Locked(RecordedFiles())
+            let group = DispatchGroup()
+            group.enter()
+            main.finish { url, problem in
+                result.mutate {
+                    $0.main = url
+                    $0.problem = problem
+                }
+                group.leave()
+            }
+            if let back {
+                group.enter()
+                back.finish { url, _ in
+                    result.mutate { $0.back = url }
+                    group.leave()
+                }
+            }
+            if let front {
+                group.enter()
+                front.finish { url, _ in
+                    result.mutate { $0.front = url }
+                    group.leave()
+                }
+            }
+            group.notify(queue: .global(qos: .userInitiated)) {
+                completion(result.get())
+            }
+        }
+    }
+}

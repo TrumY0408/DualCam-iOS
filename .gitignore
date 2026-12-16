@@ -1,0 +1,9 @@
+# Xcode (tạo lại bằng xcodegen)
+*.xcodeproj/
+build/
+DerivedData/
+Payload/
+*.ipa
+xcuserdata/
+.DS_Store
+KHI-VE-NHA.md

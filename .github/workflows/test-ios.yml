@@ -1,0 +1,89 @@
+# Kiểm thử trên iPhone giả lập: quay, chụp và lưu vào ứng dụng Ảnh với hình camera giả.
+name: Kiem thu iOS
+
+# Chỉ chạy khi được gọi: máy Mac của GitHub tính phút đắt, mỗi lượt mất 15-30 phút.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: kiem-thu
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26-intel
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Bản phát hành chính thức, kiểm tra mã băm trước khi chạy. (brew phải tự dịch mã, mất 5-10 phút.)
+      - name: Cài XcodeGen
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          if "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version; then
+            echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          else
+            brew install xcodegen
+          fi
+
+      - name: Tạo DualCam.xcodeproj
+        run: xcodegen generate
+
+      - name: Chọn và bật iPhone giả lập
+        run: |
+          xcrun simctl list devices available -j > devices.json
+          UDID=$(python3 - <<'PY'
+          import json, sys
+          devices = json.load(open("devices.json"))["devices"]
+          found = sorted((runtime, d["name"], d["udid"]) for runtime, items in devices.items()
+                         if "iOS" in runtime for d in items if "iPhone" in d["name"])
+          print(found[-1], file=sys.stderr)
+          print(found[-1][2])
+          PY
+          )
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+
+      - name: Build bản kiểm thử
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project DualCam.xcodeproj -scheme DualCam \
+            -destination "id=$UDID" -derivedDataPath build
+
+      - name: Cài app và cấp quyền
+        run: |
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/DualCam.app
+          for service in camera microphone photos-add photos; do
+            xcrun simctl privacy "$UDID" grant "$service" vn.appcamera.dualcam || true
+          done
+
+      - name: Chạy kiểm thử
+        run: |
+          set -o pipefail
+          xcodebuild test-without-building \
+            -project DualCam.xcodeproj -scheme DualCam \
+            -destination "id=$UDID" -derivedDataPath build \
+            -resultBundlePath ket-qua.xcresult
+
+      - name: Gom ảnh chụp giao diện
+        if: always()
+        run: |
+          mkdir -p giao-dien
+          cp /tmp/dualcam-*.png giao-dien/ || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: giao-dien
+          path: giao-dien
+          if-no-files-found: warn
+
+      - name: Nhật ký của app
+        if: always()
+        run: |
+          xcrun simctl spawn "$UDID" log show --last 15m --style compact \
+            --predicate 'subsystem == "vn.appcamera.dualcam"' | tail -80 || true
