@@ -18,6 +18,8 @@ struct CaptureItem: Codable, Identifiable, Equatable {
     let date: Date
     /// Ghi chú ngắn: "Camera sau", "Camera trước", "Đã cắt".
     var label: String?
+    /// Ảnh camera sau còn chờ iOS xử lý nốt: phải đưa vào Thư viện đúng loại "bản tạm" thì mới thành ảnh 24 MP.
+    var isProxy: Bool?
 }
 
 /// Giữ bản sao 30 ảnh/video gần nhất trong thư mục của app (không sao lưu lên iCloud).
@@ -65,7 +67,7 @@ final class CaptureStore: ObservableObject {
     }
 
     @discardableResult
-    func addPhoto(data: Data, assetID: String?) -> CaptureItem? {
+    func addPhoto(data: Data, assetID: String?, isProxy: Bool = false) -> CaptureItem? {
         let id = UUID()
         let name = id.uuidString + (Self.isHEIF(data) ? ".heic" : ".jpg")
         do {
@@ -73,7 +75,8 @@ final class CaptureStore: ObservableObject {
         } catch {
             return nil
         }
-        let item = CaptureItem(id: id, kind: .photo, fileName: name, assetID: assetID, date: Date(), label: nil)
+        let item = CaptureItem(id: id, kind: .photo, fileName: name, assetID: assetID, date: Date(), label: nil,
+                               isProxy: isProxy ? true : nil)
         insert(item)
         return item
     }

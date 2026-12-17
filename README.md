@@ -20,7 +20,7 @@ App iOS viết bằng Swift/SwiftUI cho iPhone 16 Pro Max (chạy được trên
 | **Nhận diện khuôn mặt siêu nhạy** | Vision revision 3 (bắt được mặt nhỏ, nghiêng, xoay) chạy liên tục trên **cả 2 camera** (khoảng 30 lần/giây ở khung lớn đang làm đẹp, 15 lần/giây ở chỗ khác), ngưỡng tin cậy thấp, bám theo từng khuôn mặt và làm mượt (di chuyển nhanh thì bám ngay, đứng yên thì không rung), giữ khung thêm vài frame khi mất dấu để không nhấp nháy |
 | Bộ lọc màu | Gốc, Tươi, Ấm, Lạnh, Đen trắng, Hoài cổ |
 | Xem trước = kết quả | Màn hình hiển thị đúng khung sẽ lưu (khung vàng quanh mặt chỉ hiện trên màn hình, không ghi vào ảnh/video) |
-| **Ảnh như app Camera** | Chế độ ẢNH chạy riêng: khung **4:3**, chụp **ảnh thật** từ cả hai camera cùng lúc (`AVCapturePhotoOutput`, mức xử lý cao nhất nên có Deep Fusion / Smart HDR khi iOS cho) ở cỡ lớn nhất máy cho phép khi chạy hai camera, rồi ghép lại đúng cỡ ảnh của camera chính. Lưu HEIC, màu P3, kèm phần sáng HDR (iOS 18) và thông tin chụp. Đèn flash tự động / bật / tắt. Cầm ngang thì ảnh ra ngang |
+| **Ảnh như app Camera** | Chế độ ẢNH mặc định chỉ dùng **3 camera sau** (0,5× / 1× / 5×), khung **4:3**, mức xử lý cao nhất của iOS. 24 MP ở ống chính (iOS xử lý nốt trong app Ảnh, như app Camera), 12 MP ở 2×, 5× và góc rộng; chạm vào số MP để chọn **48 MP** khi không phóng to. File được lưu nguyên như iOS chụp ra. Nút **CAM TRƯỚC** trong bảng: chụp cùng lúc cả camera trước, khi đó ảnh nhỏ hơn và được ghép lại đúng cỡ ảnh của camera chính. Lưu HEIC, màu P3, kèm phần sáng HDR (iOS 18) và thông tin chụp. Đèn flash tự động / bật / tắt. Cầm ngang thì ảnh ra ngang |
 | Lưu | Ảnh HEIC (chụp lúc đang quay: JPEG) và video HEVC 1080×1920 60 fps (~20 Mbps) có tiếng, lưu thẳng vào app Ảnh |
 | Tối ưu iPhone 16 Pro Max | Camera xuất YUV 4:2:0 (nhẹ hơn BGRA), mỗi khung chỉ dựng **một lần** trên GPU rồi dùng chung cho màn hình, video và ảnh; bộ mã hoá HEVC phần cứng; **nút Camera Control** và nút âm lượng dùng làm nút chụp/quay; trượt nhẹ Camera Control để zoom (iOS 18) |
 | Khác | Chạm để lấy nét + đo sáng, hẹn giờ 3s/10s, zoom cam sau bằng nút, **vòng xoay** như app Camera hoặc chụm hai ngón, đèn, bù phơi sáng ±2 EV, chống rung (bật sẵn), lưới 3×3, lật cam trước như gương, đếm số khuôn mặt |
@@ -40,6 +40,7 @@ DualCam/
   FaceDetector.swift        nhận diện + bám theo khuôn mặt
   BeautyFilter.swift        làm mịn/làm sáng da, bộ lọc màu, khung khuôn mặt
   FrameCompositor.swift     ghép 2 camera (PiP / chia đôi)
+  RearPhotoCamera.swift     chụp ảnh bằng 3 camera sau, 24 / 48 MP
   PhotoComposer.swift       ghép ảnh chụp đủ điểm ảnh, ghi HEIC
   MovieRecorder.swift       ghi video + âm thanh
   PhotoLibrary.swift        lưu vào app Ảnh
@@ -109,7 +110,7 @@ Bố cục giống app Camera của iPhone:
 
 ## Giới hạn hiện tại
 
-- Ảnh hai camera không lên được 24/48 MP như app Camera: iOS giới hạn cỡ ảnh khi chạy 2 camera cùng lúc. Chưa có Live Photo và chế độ Ban đêm (iOS không mở Ban đêm cho app ngoài). Ảnh chụp trong lúc quay video vẫn lấy từ khung video 1080×1920.
+- Ảnh 24/48 MP chỉ có khi chụp riêng camera sau; bật CAM TRƯỚC thì iOS giới hạn cỡ ảnh. Bật làm đẹp camera sau hoặc bộ lọc thì ảnh là 12 MP. Bản 24 MP hoàn chỉnh nằm trong app Ảnh, bản xem lại trong DualCam là bản tạm. Chưa có Live Photo và chế độ Ban đêm (iOS không mở Ban đêm cho app ngoài). Ảnh chụp trong lúc quay video vẫn lấy từ khung video 1080×1920.
 - App khoá màn hình dọc.
 - Ống 0,5× và 5× thật chỉ có khi máy chạy được camera nhiều ống kính cùng cam trước; nếu không, app dùng ống chính và zoom số.
 - Quay dài: khi iPhone còn dưới ~500 MB, app tự dừng và lưu video. App bị tắt giữa chừng thì lần mở sau tự khôi phục phần đã quay.

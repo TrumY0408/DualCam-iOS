@@ -33,7 +33,8 @@ enum PhotoLibrary {
     }
 
     /// Chép một file ảnh / video vào Thư viện (file gốc giữ lại để xem lại trong app).
-    static func save(_ url: URL, kind: CaptureItem.Kind) async -> SaveResult {
+    /// `isProxy`: ảnh camera sau mà iOS còn xử lý nốt trong Thư viện (như app Camera).
+    static func save(_ url: URL, kind: CaptureItem.Kind, isProxy: Bool = false) async -> SaveResult {
         guard await ensureAddAccess() else {
             let status = PHPhotoLibrary.authorizationStatus(for: .addOnly).rawValue
             Log.save.error("chua co quyen them vao Anh: status=\(status)")
@@ -50,24 +51,29 @@ enum PhotoLibrary {
                 if case .saved = result { return result }
             }
         }
+        if isProxy {
+            let result = await add(url, kind: kind, move: false, isProxy: true)
+            if case .saved = result { return result }
+            // Không nhận bản tạm (để quá lâu chẳng hạn): lưu như ảnh thường, vẫn xem được.
+        }
         return await add(url, kind: kind, move: false)
     }
 
-    private static func add(_ url: URL, kind: CaptureItem.Kind, move: Bool) async -> SaveResult {
+    private static func add(_ url: URL, kind: CaptureItem.Kind, move: Bool, isProxy: Bool = false) async -> SaveResult {
         let identifier = Locked<String?>(nil)
         do {
             try await PHPhotoLibrary.shared().performChanges {
                 let options = PHAssetResourceCreationOptions()
                 options.shouldMoveFile = move
                 let request = PHAssetCreationRequest.forAsset()
-                request.addResource(with: kind == .photo ? .photo : .video, fileURL: url, options: options)
+                request.addResource(with: isProxy ? .photoProxy : kind == .photo ? .photo : .video, fileURL: url, options: options)
                 identifier.set(request.placeholderForCreatedAsset?.localIdentifier)
             }
-            Log.save.notice("da luu \(kind.rawValue, privacy: .public) vao Anh, chuyen=\(move)")
+            Log.save.notice("da luu \(kind.rawValue, privacy: .public) vao Anh, chuyen=\(move) ban tam=\(isProxy)")
             return .saved(identifier.get() ?? "")
         } catch {
             let detail = error as NSError
-            Log.save.error("luu \(kind.rawValue, privacy: .public) hong, chuyen=\(move): \(detail.domain, privacy: .public) \(detail.code) \(detail.localizedDescription, privacy: .public)")
+            Log.save.error("luu \(kind.rawValue, privacy: .public) hong, chuyen=\(move) ban tam=\(isProxy): \(detail.domain, privacy: .public) \(detail.code) \(detail.localizedDescription, privacy: .public)")
             return .failed("\(detail.domain) \(detail.code)")
         }
     }

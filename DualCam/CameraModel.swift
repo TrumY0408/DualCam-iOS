@@ -16,10 +16,15 @@ final class CameraModel: ObservableObject {
     @Published var mode: CaptureMode = .video {
         didSet {
             if zoom > maxZoom { setZoom(maxZoom) }
-            if mode != oldValue { switchMode() }
+            if mode != oldValue {
+                swapLook()
+                switchMode()
+            }
             syncCameraButton()
         }
     }
+    /// Ảnh 48 MP thay cho 24 MP (camera sau, khi không phóng to).
+    @Published private(set) var photoLargest = false { didSet { pushSettings() } }
     /// Cỡ ảnh của từng camera ở chế độ ẢNH (triệu điểm ảnh); rỗng khi ảnh lấy từ khung đang xem.
     @Published private(set) var photoMegapixels: [CameraSide: Int] = [:]
     /// Đèn flash khi chụp ảnh. Tự động như app Camera.
@@ -61,10 +66,20 @@ final class CameraModel: ObservableObject {
     @Published var beautyTarget: CameraSide = .front { didSet { syncCameraButton() } }
     @Published var colorFilter: ColorFilter = .original { didSet { pushSettings() } }
     @Published var layout: CameraLayout = .pip { didSet { pushSettings() } }
-    @Published var backIsMain = true { didSet { pushSettings() } }
+    @Published var backIsMain = true {
+        didSet {
+            pushSettings()
+            if backIsMain != oldValue { photoCamerasChanged() }
+        }
+    }
     @Published var pipCenter = Canvas.defaultPipCenter { didSet { pushSettings() } }
     @Published var showFaceBoxes = true { didSet { pushSettings() } }
-    @Published var dualCapture = true { didSet { pushSettings() } }
+    @Published var dualCapture = true {
+        didSet {
+            pushSettings()
+            if dualCapture != oldValue { photoCamerasChanged() }
+        }
+    }
     /// Tự lấy nét + đo sáng theo khuôn mặt.
     @Published var faceFocus = true {
         didSet {
@@ -117,6 +132,9 @@ final class CameraModel: ObservableObject {
     /// Camera đang đổi giữa VIDEO và ẢNH; bấm quay lúc này thì chờ đổi xong mới quay.
     private var isSwitchingMode = false
     private var recordWhenReady = false
+    /// Các camera đang hiện của chế độ kia. ẢNH mặc định chỉ có camera sau, như app Camera; VIDEO giữ cả hai.
+    private var otherLook = (dual: false, backIsMain: true)
+    private var isSwappingLook = false
     /// Số khung/giây người dùng chọn (mặc định Full HD 60 fps).
     private var preferredFPS = 60
     private var recordedBeforePause: TimeInterval = 0
@@ -191,6 +209,11 @@ final class CameraModel: ObservableObject {
                 self.showToast("Chống rung không chạy được cùng 2 camera ở mức này")
             }
         }
+        capture.onPhotoSizeChange = { [weak self] sizes in
+            Task { @MainActor in
+                self?.photoMegapixels = sizes
+            }
+        }
         capture.onSystemZoomChange = { [weak self] value in
             Task { @MainActor in
                 self?.zoom = value
@@ -228,6 +251,12 @@ final class CameraModel: ObservableObject {
     var photoText: String {
         photoMegapixels[backIsMain ? .back : .front].map { "4:3 · \($0) MP" } ?? "4:3 · HD"
     }
+    /// Ảnh chụp bằng riêng camera sau: đủ điểm ảnh và xử lý như app Camera.
+    private var usesRearPhoto: Bool { mode == .photo && supportsDualCapture && !dualCapture && backIsMain }
+    /// Ảnh để nguyên như iOS chụp ra, không làm đẹp hay lọc màu.
+    private var keepsOriginalPhoto: Bool { !beautyBack.isActive && colorFilter == .original }
+    var canChoosePhotoSize: Bool { usesRearPhoto }
+
     /// Lưu riêng chỉ có ý nghĩa khi đang quay kép.
     var canSaveSeparate: Bool { supportsDualCapture && dualCapture }
 
@@ -388,16 +417,43 @@ final class CameraModel: ObservableObject {
         }
     }
 
+    /// Mỗi chế độ nhớ riêng cách hiện camera của nó.
+    private func swapLook() {
+        guard supportsDualCapture else { return }
+        isSwappingLook = true
+        let look = otherLook
+        otherLook = (dualCapture, backIsMain)
+        dualCapture = look.dual
+        backIsMain = look.backIsMain
+        isSwappingLook = false
+    }
+
+    /// Bật tắt camera trước ở chế độ ẢNH: đổi giữa phiên chụp camera sau và phiên hai camera.
+    private func photoCamerasChanged() {
+        if mode == .photo, supportsDualCapture, !isSwappingLook { switchMode() }
+    }
+
+    /// Ảnh 24 MP ↔ 48 MP, như nút HEIF Max của app Camera.
+    func togglePhotoSize() {
+        guard usesRearPhoto else { return }
+        guard keepsOriginalPhoto else {
+            showToast("Tắt làm đẹp camera sau và bộ lọc để chụp ảnh lớn")
+            return
+        }
+        photoLargest.toggle()
+        showToast(photoLargest ? "Ảnh 48 MP ở ống kính có hỗ trợ, khi không phóng to" : "Ảnh 24 MP như app Camera")
+    }
+
     /// Đổi camera giữa quay video (9:16) và chụp ảnh (4:3).
     private func switchMode() {
         pushSettings()
         guard isConfigured else { return }
         isSwitchingMode = true
-        let photo = mode == .photo
-        capture.setPhotoMode(photo, preferredFPS: preferredFPS) { [weak self] achieved in
+        let photo = mode == .photo, rear = usesRearPhoto
+        capture.setPhotoMode(photo, rearOnly: rear, preferredFPS: preferredFPS) { [weak self] achieved in
             Task { @MainActor in
                 // Người dùng đã đổi lần nữa: chờ lần sau cùng.
-                guard let self, (self.mode == .photo) == photo else { return }
+                guard let self, (self.mode == .photo) == photo, self.usesRearPhoto == rear else { return }
                 self.isSwitchingMode = false
                 self.fps = achieved
                 self.resolutionLabel = self.capture.resolutionLabel
@@ -600,7 +656,7 @@ final class CameraModel: ObservableObject {
             self.flash = false
         }
         let background = BackgroundTime("photo")
-        let save: (Data?) -> Void = { data in
+        let keep: (Data?, Bool) -> Void = { data, isProxy in
             Task { @MainActor in
                 defer { background.end() }
                 guard let data else {
@@ -608,7 +664,7 @@ final class CameraModel: ObservableObject {
                     return
                 }
                 // Giữ bản trong app trước, rồi mới chép vào Thư viện: lỡ lưu hỏng vẫn còn để lưu lại.
-                guard let item = self.store.addPhoto(data: data, assetID: nil) else {
+                guard let item = self.store.addPhoto(data: data, assetID: nil, isProxy: isProxy) else {
                     self.showToast("Không lưu được ảnh — kiểm tra bộ nhớ iPhone")
                     return
                 }
@@ -617,6 +673,7 @@ final class CameraModel: ObservableObject {
                 self.report([result], savedMessage: "Đã lưu ảnh vào Thư viện")
             }
         }
+        let save: (Data?) -> Void = { keep($0, false) }
         // Đang quay, hoặc ở chế độ VIDEO: lấy luôn khung đang xem, video không bị khựng.
         let processor = self.processor
         guard mode == .photo, !isRecording else {
@@ -627,7 +684,7 @@ final class CameraModel: ObservableObject {
         let main: CameraSide = backIsMain ? .back : .front
         let settings = processor.settings.get()
         let composer = self.composer
-        capture.capturePhotos(dualCapture ? [main, backIsMain ? .front : .back] : [main], main: main, flash: photoFlash) { photos in
+        let finish: (CameraPhotos?) -> Void = { photos in
             guard let photos else {
                 processor.capturePhoto(completion: save)
                 return
@@ -636,13 +693,33 @@ final class CameraModel: ObservableObject {
                 if let data { save(data) } else { processor.capturePhoto(completion: save) }
             }
         }
+        let capture = self.capture, flash = photoFlash
+        let sides: [CameraSide] = dualCapture ? [main, backIsMain ? .front : .back] : [main]
+        guard usesRearPhoto else {
+            capture.capturePhotos(sides, main: main, flash: flash, completion: finish)
+            return
+        }
+        // Riêng camera sau: lưu đúng file iOS chụp ra (24 / 48 MP, HDR, đủ thông tin). Chỉ dựng lại khi có làm
+        // đẹp hoặc lọc màu.
+        let original = keepsOriginalPhoto
+        capture.captureRear(flash: flash) { photo in
+            guard let photo else {
+                capture.capturePhotos(sides, main: main, flash: flash, completion: finish)
+                return
+            }
+            if original, photo.turn == 0 {
+                keep(photo.data, photo.isProxy)
+            } else {
+                finish(CameraPhotos(back: photo.data, turn: photo.turn))
+            }
+        }
     }
 
     /// Chép một mục trong app vào Thư viện Ảnh và ghi nhận kết quả.
     private func copyToLibrary(_ item: CaptureItem) async -> PhotoLibrary.SaveResult {
         activeSaves += 1
         defer { activeSaves -= 1 }
-        let result = await PhotoLibrary.save(store.url(for: item), kind: item.kind)
+        let result = await PhotoLibrary.save(store.url(for: item), kind: item.kind, isProxy: item.isProxy == true)
         if let id = result.assetID { store.markSaved(item.id, assetID: id) }
         return result
     }
@@ -833,8 +910,11 @@ final class CameraModel: ObservableObject {
     }
 
     private func runSelfTest() async {
+        // Về VIDEO trước: mỗi chế độ nhớ riêng cách hiện camera.
+        let savedMode = mode
+        mode = .video
         let saved = (separate: saveSeparateFiles, stabilized: stabilization, dual: dualCapture,
-                     layout: layout, backIsMain: backIsMain, mode: mode)
+                     layout: layout, backIsMain: backIsMain)
         let steps = SelfTestStep.all
         var left = steps.reduce(0) { $0 + $1.seconds }
         // Phủ màn hình đo lên trước khi đổi cài đặt, để không bấm nhầm nút nào.
@@ -842,7 +922,6 @@ final class CameraModel: ObservableObject {
         dualCapture = true
         layout = .pip
         backIsMain = true
-        mode = .video
 
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         Log.perf.notice("TUDO bat dau, ban \(version, privacy: .public)")
@@ -881,7 +960,7 @@ final class CameraModel: ObservableObject {
         dualCapture = saved.dual
         layout = saved.layout
         backIsMain = saved.backIsMain
-        mode = saved.mode
+        mode = savedMode
         toastTask?.cancel()
         toast = nil
         selfTestTask = nil
@@ -956,6 +1035,7 @@ final class CameraModel: ObservableObject {
     private func pushSettings() {
         pushRoles()
         syncCameraButton()
+        capture.setPhotoOptions(largest: photoLargest, plain: keepsOriginalPhoto)
         processor.settings.set(RenderSettings(
             beautyBack: beautyBack,
             beautyFront: beautyFront,

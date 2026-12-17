@@ -582,7 +582,8 @@ private struct GalleryPage: View {
         .task(id: url) {
             switch item.kind {
             case .photo:
-                image = UIImage(contentsOfFile: url.path)
+                // Vừa đủ nét cho màn hình: mở cả ảnh 48 MP tốn gần 200 MB bộ nhớ.
+                image = await CaptureStore.thumbnail(for: item, url: url, width: 1320)
             case .video:
                 if player == nil { player = AVPlayer(url: url) }
             }

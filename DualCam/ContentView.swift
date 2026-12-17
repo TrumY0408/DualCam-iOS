@@ -170,12 +170,18 @@ struct ContentView: View {
                     model.showFaceBoxes.toggle()
                 }
                 if model.mode == .photo {
-                    Text(model.photoText)
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 10)
-                        .frame(height: 30)
-                        .background(Capsule().fill(Color.black.opacity(0.4)))
+                    Button {
+                        model.togglePhotoSize()
+                    } label: {
+                        Text(model.photoText)
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(model.photoLargest && model.canChoosePhotoSize ? Color.yellow : Color.white)
+                            .padding(.horizontal, 10)
+                            .frame(height: 30)
+                            .background(Capsule().fill(Color.black.opacity(0.4)))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!model.canChoosePhotoSize)
                 } else {
                     Button {
                         model.toggleFrameRate()
@@ -500,7 +506,7 @@ struct ControlsPanel: View {
                             active: model.selfTimer != .off) {
                     model.cycleSelfTimer()
                 }
-                PanelButton(icon: "pip.fill", title: "QUAY KÉP", active: model.dualCapture,
+                PanelButton(icon: "pip.fill", title: model.mode == .photo ? "CAM TRƯỚC" : "QUAY KÉP", active: model.dualCapture,
                             enabled: model.supportsDualCapture) {
                     model.dualCapture.toggle()
                 }

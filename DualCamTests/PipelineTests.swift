@@ -439,6 +439,53 @@ final class PipelineTests: XCTestCase {
         try await takePhoto().write(to: photo)
         let photoResult = await PhotoLibrary.save(photo, kind: .photo)
         XCTAssertNotNil(photoResult.assetID, "luu anh: \(photoResult)")
+
+        // "Bản tạm" mà Thư viện không nhận thì vẫn phải lưu được như ảnh thường.
+        let proxyResult = await PhotoLibrary.save(photo, kind: .photo, isProxy: true)
+        XCTAssertNotNil(proxyResult.assetID, "luu ban tam: \(proxyResult)")
+    }
+
+    // MARK: - Chụp bằng 3 camera sau
+
+    func testRearLensFollowsZoom() {
+        func pick(_ zoom: CGFloat, _ current: RearLens?, settled: Bool = true, tele: CGFloat? = 5, wide: Bool = true) -> RearLens {
+            RearLens.pick(for: zoom, current: current, settled: settled, teleZoom: tele, hasWide: wide)
+        }
+        XCTAssertEqual(pick(0.5, .main), .wide)
+        XCTAssertEqual(pick(1, .wide), .main)
+        XCTAssertEqual(pick(2, .main), .main)
+        XCTAssertEqual(pick(4.9, .main), .main)
+        XCTAssertEqual(pick(5, .main), .tele)
+        XCTAssertEqual(pick(25, .main), .tele)
+        XCTAssertEqual(pick(1, nil, settled: false), .main)
+        // Đang kéo: xuống dưới 1x phải đổi ngay, còn lại chờ nhấc tay.
+        XCTAssertEqual(pick(0.7, .main, settled: false), .wide)
+        XCTAssertEqual(pick(1.5, .wide, settled: false), .wide)
+        XCTAssertEqual(pick(6, .main, settled: false), .main)
+        XCTAssertEqual(pick(3, .tele, settled: false), .tele)
+        // Máy thiếu ống kính thì dùng ống chính.
+        XCTAssertEqual(pick(0.5, .main, wide: false), .main)
+        XCTAssertEqual(pick(10, .main, tele: nil), .main)
+    }
+
+    func testRearPhotoSizeLikeCameraApp() {
+        let sizes = [(4032, 3024), (5712, 4284), (8064, 6048)].map { CMVideoDimensions(width: $0.0, height: $0.1) }
+        func megapixels(_ lens: RearLens, _ zoom: CGFloat, largest: Bool = false, plain: Bool = true,
+                        from list: [CMVideoDimensions]? = nil) -> Int? {
+            RearPhotoSize.pick(from: list ?? sizes, lens: lens, lensZoom: zoom, largest: largest, plain: plain)
+                .map(RearPhotoSize.megapixels)
+        }
+        XCTAssertEqual(megapixels(.main, 1), 24)
+        XCTAssertEqual(megapixels(.main, 1.5), 24)
+        XCTAssertEqual(megapixels(.main, 2), 12)
+        XCTAssertEqual(megapixels(.main, 1, largest: true), 48)
+        XCTAssertEqual(megapixels(.main, 1.5, largest: true), 24)
+        XCTAssertEqual(megapixels(.main, 1, largest: true, plain: false), 12)
+        XCTAssertEqual(megapixels(.tele, 1, largest: true), 12)
+        // Ống góc rộng chỉ có 12 và 48 MP.
+        XCTAssertEqual(megapixels(.wide, 1, from: [sizes[0], sizes[2]]), 12)
+        XCTAssertEqual(megapixels(.wide, 1, largest: true, from: [sizes[0], sizes[2]]), 48)
+        XCTAssertNil(megapixels(.main, 1, from: []))
     }
 
     /// Camera ở khung lớn không bao giờ bị làm mềm; lưu riêng thì cả hai cùng nét nếu máy kham được.
