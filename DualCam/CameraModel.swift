@@ -14,7 +14,10 @@ final class CameraModel: ObservableObject {
 
     @Published private(set) var status: Status = .idle
     @Published var mode: CaptureMode = .video {
-        didSet { if zoom > maxZoom { setZoom(maxZoom) } }
+        didSet {
+            if zoom > maxZoom { setZoom(maxZoom) }
+            syncCameraButton()
+        }
     }
     @Published private(set) var isRecording = false
     @Published private(set) var isPaused = false
@@ -24,7 +27,7 @@ final class CameraModel: ObservableObject {
     @Published private(set) var toast: String?
     @Published private(set) var flash = false
     /// Zoom hiển thị của camera sau (0.5 = góc siêu rộng, 1 = ống chính, 5 = tele).
-    @Published private(set) var zoom: CGFloat = 1
+    @Published private(set) var zoom: CGFloat = 1 { didSet { syncCameraButton() } }
     @Published private(set) var zoomMarks = LensInfo().marks
     @Published private(set) var minZoom: CGFloat = 1
     @Published private(set) var thumbnail: UIImage?
@@ -50,7 +53,7 @@ final class CameraModel: ObservableObject {
     /// Camera sau mặc định không làm đẹp, để hình nét như app Camera.
     @Published var beautyBack = BeautyParams.off { didSet { pushSettings() } }
     /// Bảng làm đẹp đang chỉnh camera nào.
-    @Published var beautyTarget: CameraSide = .front
+    @Published var beautyTarget: CameraSide = .front { didSet { syncCameraButton() } }
     @Published var colorFilter: ColorFilter = .original { didSet { pushSettings() } }
     @Published var layout: CameraLayout = .pip { didSet { pushSettings() } }
     @Published var backIsMain = true { didSet { pushSettings() } }
@@ -69,7 +72,9 @@ final class CameraModel: ObservableObject {
     // Cài đặt camera.
     @Published var mirrorFront = true { didSet { capture.setFrontMirrored(mirrorFront) } }
     @Published var torchOn = false { didSet { capture.setTorch(torchOn) } }
-    @Published var exposureBias: Double = 0 { didSet { capture.setExposureBias(Float(exposureBias)) } }
+    @Published var exposureBias: Double = 0 {
+        didSet { if !biasFromButton { capture.setExposureBias(Float(exposureBias)) } }
+    }
     /// Bật sẵn như app Camera: tay rung nhẹ cũng làm chi tiết bị nhoè.
     @Published var stabilization = true { didSet { capture.setStabilization(stabilization) } }
     @Published var showGrid = true
@@ -111,6 +116,14 @@ final class CameraModel: ObservableObject {
     private var toastTask: Task<Void, Never>?
     private var countdownTask: Task<Void, Never>?
     private var selfTestTask: Task<Void, Never>?
+    /// Các mục trên nút Camera Control (CameraButton, từ iOS 18).
+    private var cameraButton: AnyObject?
+    /// Mức sáng vừa được chỉnh bằng nút: iOS đã đặt vào camera rồi, không đặt lại.
+    private var biasFromButton = false
+    /// Đang nhấn nút cứng, và lúc bắt đầu quay vì giữ nút.
+    private var isPressingButton = false
+    private var holdTask: Task<Void, Never>?
+    private var holdStart: Date?
     private var isRetryingSaves = false
     /// Số ảnh/video đang chép vào Thư viện (để không lưu lại trùng).
     private var activeSaves = 0
@@ -174,6 +187,14 @@ final class CameraModel: ObservableObject {
                 self?.zoom = value
             }
         }
+        capture.onSystemBiasChange = { [weak self] value in
+            Task { @MainActor in
+                guard let self else { return }
+                self.biasFromButton = true
+                self.exposureBias = Double(value)
+                self.biasFromButton = false
+            }
+        }
         pushSettings()
         Task { @MainActor in
             self.thumbnail = await self.store.latestThumbnail()
@@ -235,6 +256,11 @@ final class CameraModel: ObservableObject {
                 let lens = capture.lens
                 zoomMarks = lens.marks
                 minZoom = lens.minZoom
+                if #available(iOS 18.0, *) {
+                    let button = CameraButton(model: self, stops: lens.presets)
+                    cameraButton = button
+                    capture.setButtonControls(button.controls)
+                }
                 if achieved < preferred {
                     showToast("Quay kép trên máy này tối đa \(achieved) FPS")
                 }
@@ -305,6 +331,45 @@ final class CameraModel: ObservableObject {
             return
         }
         startCountdown(seconds: selfTimer.rawValue)
+    }
+
+    /// Nút Camera Control / âm lượng. Bấm rồi thả = nút chụp. Ở chế độ ẢNH, giữ nút = quay, thả ra = dừng,
+    /// như app Camera.
+    func hardwareButton(_ press: HardwarePress) {
+        switch press {
+        case .began:
+            isPressingButton = true
+            guard mode == .photo, status == .running, !isRecording, countdown == nil, selfTest == nil else { return }
+            holdTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                guard !Task.isCancelled, self.mode == .photo, !self.isRecording else { return }
+                self.holdStart = Date()
+                self.mode = .video
+                self.startRecording()
+            }
+        case .ended, .cancelled:
+            // Thả tay của lần bấm mở app: lần bấm đó không bắt đầu trong app, không phải để chụp.
+            guard isPressingButton else { return }
+            isPressingButton = false
+            holdTask?.cancel()
+            holdTask = nil
+            if let start = holdStart {
+                holdStart = nil
+                finishHold(since: start)
+            } else if press == .ended {
+                shutter()
+            }
+        }
+    }
+
+    private func finishHold(since start: Date) {
+        Task { @MainActor in
+            // Thả quá sớm thì quay thêm chút cho video không bị rỗng.
+            let left = 0.8 - Date().timeIntervalSince(start)
+            if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
+            self.stopRecording()
+            self.mode = .photo
+        }
     }
 
     private func startCountdown(seconds: Int) {
@@ -809,8 +874,14 @@ final class CameraModel: ObservableObject {
                          separate: saveSeparateFiles && canSaveSeparate)
     }
 
+    /// Báo nút Camera Control các giá trị vừa đổi trên màn hình.
+    private func syncCameraButton() {
+        if #available(iOS 18.0, *) { (cameraButton as? CameraButton)?.sync() }
+    }
+
     private func pushSettings() {
         pushRoles()
+        syncCameraButton()
         processor.settings.set(RenderSettings(
             beautyBack: beautyBack,
             beautyFront: beautyFront,

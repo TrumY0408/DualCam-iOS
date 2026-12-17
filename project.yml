@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.8"
-    CURRENT_PROJECT_VERSION: "15"
+    MARKETING_VERSION: "1.9"
+    CURRENT_PROJECT_VERSION: "16"
 targets:
   DualCam:
     type: application
@@ -19,6 +19,9 @@ targets:
       - path: DualCam
         excludes:
           - Info.plist
+    dependencies:
+      - target: DualCamCapture
+      - target: DualCamControls
     settings:
       base:
         PRODUCT_NAME: DualCam
@@ -34,6 +37,40 @@ targets:
       testTargets:
         - DualCamTests
         - DualCamUITests
+  # Bấm nút Camera Control lúc iPhone đang khoá. Có phần này thì iOS mới cho chọn DualCam trong Cài đặt.
+  DualCamCapture:
+    type: extensionkit-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: DualCamCapture
+        excludes:
+          - Info.plist
+      - path: DualCam/OpenCameraIntent.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: vn.appcamera.dualcam.capture
+        INFOPLIST_FILE: DualCamCapture/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
+  # Nút "Mở DualCam" cho Trung tâm điều khiển, màn hình khoá, nút Tác vụ.
+  DualCamControls:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: DualCamControls
+        excludes:
+          - Info.plist
+      - path: DualCam/OpenCameraIntent.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: vn.appcamera.dualcam.controls
+        INFOPLIST_FILE: DualCamControls/Info.plist
+        TARGETED_DEVICE_FAMILY: "1"
+        SKIP_INSTALL: YES
+        CODE_SIGN_STYLE: Automatic
   DualCamTests:
     type: bundle.unit-test
     platform: iOS

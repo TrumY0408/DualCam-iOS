@@ -123,14 +123,18 @@ final class PreviewSurfaceView: UIView {
 
 struct CameraPreview: UIViewRepresentable {
     let renderer: PreviewRenderer
-    /// Bấm nút Camera Control (iPhone 16) hoặc nút âm lượng = bấm nút chụp/quay.
-    var onHardwareShutter: (() -> Void)?
+    /// Nút Camera Control (iPhone 16) hoặc nút âm lượng.
+    var onHardwareButton: ((HardwarePress) -> Void)?
 
     func makeUIView(context: Context) -> PreviewSurfaceView {
         let view = PreviewSurfaceView(renderer: renderer)
-        if #available(iOS 17.2, *), let action = onHardwareShutter {
+        if #available(iOS 17.2, *), let action = onHardwareButton {
             let interaction = AVCaptureEventInteraction(handler: { event in
-                if event.phase == .ended { action() }
+                switch event.phase {
+                case .began: action(.began)
+                case .ended: action(.ended)
+                default: action(.cancelled)
+                }
             })
             view.addInteraction(interaction)
         }

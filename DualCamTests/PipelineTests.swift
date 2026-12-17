@@ -324,6 +324,45 @@ final class PipelineTests: XCTestCase {
         XCTAssertNil(CapturePlan.best(of: separate, costs: [separate[0]: impossible]))
     }
 
+    /// Các mục trên nút Camera Control đi theo những gì chỉnh trên màn hình.
+    @MainActor
+    func testCameraButtonFollowsApp() throws {
+        let stops: [CGFloat] = [0.5, 1, 2, 5]
+        XCTAssertEqual([0.5, 0.9, 1, 1.9, 2, 4.9, 15].map { LensStops.index(for: $0, in: stops) }, [0, 0, 1, 1, 2, 2, 3])
+        XCTAssertEqual(stops.map { LensStops.title($0) }, ["0,5×", "1×", "2×", "5×"])
+
+        guard #available(iOS 18.0, *) else { throw XCTSkip("Nút Camera Control cần iOS 18") }
+        let model = CameraModel()
+        let button = CameraButton(model: model, stops: stops)
+        let pickers = button.controls.compactMap { $0 as? AVCaptureIndexPicker }
+        let skin = try XCTUnwrap(button.controls.compactMap { $0 as? AVCaptureSlider }.first)
+        XCTAssertEqual(pickers.map(\.selectedIndex), [1, 0, 0, 0], "Ống kính, khung lớn, bộ lọc, chế độ")
+        XCTAssertEqual(skin.value, 55)
+
+        model.colorFilter = .mono
+        model.mode = .photo
+        model.beautyFront.smoothing = 0.8
+        button.sync()
+        XCTAssertEqual(pickers.map(\.selectedIndex), [1, 0, 4, 1])
+        XCTAssertEqual(skin.value, 80)
+    }
+
+    /// iOS chỉ cho chọn DualCam làm app của nút Camera Control khi có đủ hai phần mở rộng này.
+    func testAppCarriesCameraButtonExtensions() throws {
+        let app = Bundle.main.bundleURL
+        let capture = try XCTUnwrap(Bundle(url: app.appendingPathComponent("Extensions/DualCamCapture.appex")))
+        let attributes = capture.infoDictionary?["EXAppExtensionAttributes"] as? [String: Any]
+        XCTAssertEqual(attributes?["EXExtensionPointIdentifier"] as? String, "com.apple.securecapture")
+        let controls = try XCTUnwrap(Bundle(url: app.appendingPathComponent("PlugIns/DualCamControls.appex")))
+        let point = controls.infoDictionary?["NSExtension"] as? [String: Any]
+        XCTAssertEqual(point?["NSExtensionPointIdentifier"] as? String, "com.apple.widgetkit-extension")
+        for part in [capture, controls] {
+            XCTAssertEqual(part.infoDictionary?["CFBundleVersion"] as? String,
+                           Bundle.main.infoDictionary?["CFBundleVersion"] as? String)
+            XCTAssertTrue(part.bundleIdentifier?.hasPrefix("vn.appcamera.dualcam.") == true)
+        }
+    }
+
     /// Camera sau mặc định không làm đẹp; từ 1x trở lên dùng ống kính chính.
     func testBackCameraDefaultsKeepDetail() {
         XCTAssertFalse(BeautyParams.off.isActive)

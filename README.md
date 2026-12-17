@@ -42,6 +42,10 @@ DualCam/
   MovieRecorder.swift       ghi video + âm thanh
   PhotoLibrary.swift        lưu vào app Ảnh
   PreviewView.swift         hiển thị khung đã ghép (AVSampleBufferDisplayLayer) + khung khuôn mặt
+  CameraButton.swift        các mục chỉnh trên nút Camera Control
+  OpenCameraIntent.swift    lệnh "mở DualCam" dùng chung cho app và hai phần mở rộng
+DualCamCapture/             chạy khi bấm nút Camera Control lúc máy đang khoá
+DualCamControls/            nút "Mở DualCam" cho Trung tâm điều khiển, màn hình khoá
 ```
 
 ## Cài lên iPhone
@@ -93,6 +97,10 @@ Bố cục giống app Camera của iPhone:
 - **Chạm vào khung hình** để lấy nét và đo sáng chỗ đó (ô vuông vàng).
 - **Hàng zoom** `0,5 · 1 · 2 · 5` phía trên nút quay (máy không có góc siêu rộng/tele: `1 · 2 · 3 · 5`): chạm để nhảy tới mốc; **giữ nhẹ một con số** để vòng xoay hiện ra rồi vuốt trái/phải để chỉnh chính xác (kéo ngang luôn cũng được); một lần vuốt 70% bề ngang màn hình là đi hết từ 0,5x tới 15x, nhấc tay ở đâu đứng ở đó rồi vòng tự đóng. Chụm/mở hai ngón cũng zoom được.
 - **Nút tròn lớn**, **nút Camera Control** hoặc **nút âm lượng**: đỏ = quay video, trắng = chụp ảnh. Đang đếm ngược hẹn giờ thì bấm lần nữa để huỷ.
+- **Nút Camera Control** (iPhone 16, iOS 18):
+  - Bấm để mở DualCam: chọn một lần trong Cài đặt › Camera › Điều khiển camera. Máy đang khoá thì mở khoá bằng Face ID rồi vào thẳng app.
+  - Trong app: bấm = chụp/quay; ở chế độ ẢNH, giữ = quay, thả = dừng. Bấm nhẹ rồi vuốt để chỉnh; bấm nhẹ hai lần để đổi mục: zoom, ống kính, phơi sáng, khung lớn, mịn da, bộ lọc, chế độ (iOS giới hạn số mục, thừa thì bỏ từ cuối).
+  - Có thêm nút "Mở DualCam" cho Trung tâm điều khiển, màn hình khoá và nút Tác vụ.
 - **Khi đang quay**: đồng hồ đỏ góc trên trái · nút ⏸ tạm dừng (bên trái) · nút ■ dừng (giữa) · nút trắng chụp nhanh (bên phải).
 - **Thanh dưới**: ảnh vừa chụp (chạm để xem lại, cắt, chia sẻ, xoá) · `VIDEO | ẢNH` · đổi camera.
 - **Ô nhỏ**: kéo để di chuyển, chạm để đổi camera chính.

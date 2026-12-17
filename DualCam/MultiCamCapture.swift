@@ -83,6 +83,8 @@ final class MultiCamCapture: NSObject {
     var onStabilizationRejected: (() -> Void)?
     /// Gọi khi zoom bằng nút Camera Control của iPhone 16.
     var onSystemZoomChange: ((CGFloat) -> Void)?
+    /// Gọi khi chỉnh sáng bằng nút Camera Control.
+    var onSystemBiasChange: ((Float) -> Void)?
 
     private var hasAudio = false
     private var isConfigured = false
@@ -114,6 +116,8 @@ final class MultiCamCapture: NSObject {
     private var runtimeErrorObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
     private var controlsDelegate: AnyObject?
+    /// Các mục riêng của app trên nút Camera Control (AVCaptureControl, từ iOS 18).
+    private var buttonControls: [AnyObject] = []
     private var backInput: AVCaptureDeviceInput?
     private var frontInput: AVCaptureDeviceInput?
     private struct BackCamera {
@@ -1024,16 +1028,14 @@ final class MultiCamCapture: NSObject {
     }
 
     private func applyExposureBias() {
-        for device in [backDevice, frontDevice].compactMap({ $0 }) {
-            let value = min(max(desiredBias, device.minExposureTargetBias), device.maxExposureTargetBias)
-            do {
-                try device.lockForConfiguration()
-                device.setExposureTargetBias(value, completionHandler: nil)
-                device.unlockForConfiguration()
-            } catch {
-                continue
-            }
-        }
+        for device in [backDevice, frontDevice].compactMap({ $0 }) { setBias(on: device) }
+    }
+
+    private func setBias(on device: AVCaptureDevice) {
+        let value = min(max(desiredBias, device.minExposureTargetBias), device.maxExposureTargetBias)
+        guard (try? device.lockForConfiguration()) != nil else { return }
+        device.setExposureTargetBias(value, completionHandler: nil)
+        device.unlockForConfiguration()
     }
 
     private func applyStabilization() {
@@ -1068,6 +1070,24 @@ final class MultiCamCapture: NSObject {
 
     // MARK: - Nút Camera Control (iPhone 16)
 
+    /// Gắn thêm các mục riêng của app vào nút, theo thứ tự ưu tiên.
+    @available(iOS 18.0, *)
+    func setButtonControls(_ controls: [AVCaptureControl]) {
+        sessionQueue.async {
+            self.buttonControls = controls
+            if let back = self.backDevice { self.installCameraControl(back: back) }
+        }
+    }
+
+    /// iOS đã tự chỉnh sáng camera sau (không được đặt lại nó lúc này): chỉ chỉnh camera trước theo.
+    private func systemBiasChanged(_ bias: Float) {
+        onSystemBiasChange?(bias)
+        sessionQueue.async {
+            self.desiredBias = bias
+            if let front = self.frontDevice { self.setBias(on: front) }
+        }
+    }
+
     @available(iOS 18.0, *)
     private func installCameraControl(back: AVCaptureDevice) {
         guard session.supportsControls else { return }
@@ -1082,12 +1102,23 @@ final class MultiCamCapture: NSObject {
             self.desiredDisplayZoom = value
             self.onSystemZoomChange?(value)
         }
+        let biasSlider = AVCaptureSystemExposureBiasSlider(device: back) { [weak self] bias in
+            self?.systemBiasChanged(bias)
+        }
+        // Zoom, ống kính, phơi sáng, rồi tới các mục khác.
+        var controls: [AVCaptureControl] = [zoomSlider]
+        let own = buttonControls.compactMap { $0 as? AVCaptureControl }
+        controls += own.prefix(1)
+        controls.append(biasSlider)
+        controls += own.dropFirst()
+
         session.beginConfiguration()
         for control in session.controls { session.removeControl(control) }
-        if session.canAddControl(zoomSlider) {
-            session.addControl(zoomSlider)
+        for control in controls where session.controls.count < session.maxControlsCount && session.canAddControl(control) {
+            session.addControl(control)
         }
         session.commitConfiguration()
+        Log.camera.notice("nut camera: gan \(self.session.controls.count)/\(controls.count) muc, toi da \(self.session.maxControlsCount)")
     }
 
     // MARK: - Nhiệt độ máy

@@ -104,6 +104,10 @@ struct ContentView: View {
             Text("Trong Cài đặt của DualCam, chọn Ảnh rồi cho phép thêm ảnh. Ảnh và video vừa rồi vẫn giữ trong DualCam và sẽ tự vào Thư viện khi bạn mở lại app.")
         }
         .task { await model.start() }
+        // Bấm nút Camera Control khi app đang ở màn hình xem lại: về camera.
+        .onReceive(NotificationCenter.default.publisher(for: .openCamera)) { _ in
+            model.closeGallery()
+        }
         .onChange(of: scenePhase) { _, phase in
             model.handleScenePhase(phase)
         }
@@ -120,8 +124,8 @@ struct ContentView: View {
         GeometryReader { proxy in
             let rect = Canvas.displayRect(in: proxy.size)
             ZStack(alignment: .topLeading) {
-                CameraPreview(renderer: model.previewRenderer, onHardwareShutter: {
-                    model.shutter()
+                CameraPreview(renderer: model.previewRenderer, onHardwareButton: { press in
+                    model.hardwareButton(press)
                 })
 
                 if model.showGrid {
