@@ -580,10 +580,19 @@ final class PipelineTests: XCTestCase {
 
         model.colorFilter = .mono
         model.mode = .photo
-        model.beautyFront.smoothing = 0.8
         button.sync()
         XCTAssertEqual(pickers.map(\.selectedIndex), [1, 0, 4, 1])
-        XCTAssertEqual(skin.value, 80)
+        // Mục "Mịn da" chỉnh camera đang hiện: ẢNH chỉ có camera sau, về VIDEO hai camera thì lại là camera trước.
+        if model.supportsDualCapture {
+            XCTAssertEqual(skin.value, 0)
+            model.beautyBack.smoothing = 0.8
+            button.sync()
+            XCTAssertEqual(skin.value, 80)
+        }
+        model.mode = .video
+        button.sync()
+        XCTAssertEqual(skin.value, 55)
+        XCTAssertEqual(pickers.map(\.selectedIndex), [1, 0, 4, 0])
     }
 
     /// iOS chỉ cho chọn DualCam làm app của nút Camera Control khi có đủ hai phần mở rộng này.

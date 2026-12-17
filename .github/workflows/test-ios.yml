@@ -4,6 +4,10 @@ name: Kiem thu iOS
 # Chỉ chạy khi được gọi: máy Mac của GitHub tính phút đắt, mỗi lượt mất 15-30 phút.
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: "Chỉ chạy một bài, ví dụ DualCamTests/PipelineTests/testZoomScale (bỏ trống = chạy hết)"
+        default: ""
 
 concurrency:
   group: kiem-thu
@@ -62,12 +66,14 @@ jobs:
           done
 
       - name: Chạy kiểm thử
+        env:
+          ONLY: ${{ inputs.only }}
         run: |
           set -o pipefail
           xcodebuild test-without-building \
             -project DualCam.xcodeproj -scheme DualCam \
             -destination "id=$UDID" -derivedDataPath build \
-            -resultBundlePath ket-qua.xcresult
+            -resultBundlePath ket-qua.xcresult ${ONLY:+"-only-testing:$ONLY"}
 
       - name: Gom ảnh chụp giao diện
         if: always()
