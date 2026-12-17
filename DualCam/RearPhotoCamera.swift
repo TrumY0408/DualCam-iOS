@@ -32,11 +32,9 @@ enum RearPhotoSize {
 
     /// - `lensZoom`: đã phóng to thêm bao nhiêu lần so với ống kính đang dùng.
     /// - `largest`: người dùng chọn 48 MP (chỉ có khi không phóng to).
-    /// - `plain`: ảnh để nguyên như iOS chụp ra; có làm đẹp hoặc lọc màu thì lấy 12 MP, loại iOS xử lý xong ngay.
-    static func pick(from sizes: [CMVideoDimensions], lens: RearLens, lensZoom: CGFloat,
-                     largest: Bool, plain: Bool) -> CMVideoDimensions? {
+    static func pick(from sizes: [CMVideoDimensions], lens: RearLens, lensZoom: CGFloat, largest: Bool) -> CMVideoDimensions? {
         let limit: Int
-        if lens == .tele || !plain || lensZoom >= 1.95 {
+        if lens == .tele || lensZoom >= 1.95 {
             // Ống tele chỉ có 12 MP. Từ 2x, ống chính chỉ còn dùng 12 triệu điểm ảnh ở giữa cảm biến.
             limit = 13_000_000
         } else if largest, lensZoom < 1.05 {
@@ -47,6 +45,13 @@ enum RearPhotoSize {
         return sizes.filter { pixels($0) <= limit }.max { pixels($0) < pixels($1) }
             ?? sizes.min { pixels($0) < pixels($1) }
     }
+
+    /// Cỡ phải xin iOS để có ảnh cỡ `target`. `plain`: ảnh để nguyên như iOS chụp ra. Có làm đẹp hoặc lọc màu thì
+    /// không dùng được loại 24 MP (iOS chỉ xử lý xong nó trong Thư viện Ảnh): chụp 48 MP, sửa rồi thu về cỡ cần.
+    static func request(for target: CMVideoDimensions, from sizes: [CMVideoDimensions], plain: Bool) -> CMVideoDimensions {
+        guard !plain, pixels(target) > 13_000_000 else { return target }
+        return sizes.filter { pixels($0) <= 50_000_000 }.max { pixels($0) < pixels($1) } ?? target
+    }
 }
 
 /// Một tấm ảnh camera sau, đúng như iOS chụp ra.
@@ -56,6 +61,8 @@ struct RearPhoto {
     let isProxy: Bool
     /// Phải xoay thêm bao nhiêu độ để ảnh đứng thẳng (0 khi file đã ghi sẵn chiều).
     let turn: Int
+    /// Số điểm ảnh của ảnh sẽ lưu (ảnh phải sửa được chụp lớn hơn rồi mới thu về).
+    let pixels: Int
 }
 
 /// Chụp ảnh bằng 3 camera sau như app Camera. Phiên camera riêng, không kèm camera trước và micro: iOS chỉ cho
@@ -143,7 +150,7 @@ final class RearPhotoCamera {
         // Định dạng của camera chỉ chắc chắn sau khi lưu cấu hình; đặt cỡ ảnh không hợp là app văng.
         session.beginConfiguration()
         output.maxPhotoQualityPrioritization = .quality
-        if let size = photoSize(zoom: camera.baseZoom, largest: true, plain: true) { output.maxPhotoDimensions = size }
+        if let size = photoSize(zoom: camera.baseZoom, largest: true) { output.maxPhotoDimensions = size }
         output.isZeroShutterLagEnabled = output.isZeroShutterLagSupported
         output.isResponsiveCaptureEnabled = output.isResponsiveCaptureSupported
         output.isAutoDeferredPhotoDeliveryEnabled = output.isAutoDeferredPhotoDeliverySupported
@@ -159,18 +166,19 @@ final class RearPhotoCamera {
         Log.camera.notice("anh cam sau \(self.lens.rawValue, privacy: .public): preset=\(self.session.sessionPreset.rawValue, privacy: .public) xem \(video.width)x\(video.height) anh \(sizes, privacy: .public) lon nhat=\(self.output.maxPhotoDimensions.width) mau=\(camera.device.activeColorSpace.rawValue) tre khong=\(self.output.isZeroShutterLagEnabled) chup lien=\(self.output.isResponsiveCaptureEnabled) xu ly sau=\(self.output.isAutoDeferredPhotoDeliveryEnabled) den=\(self.output.supportedFlashModes.count)")
     }
 
-    /// Cỡ ảnh sẽ chụp ở mức zoom này.
-    func photoSize(zoom: CGFloat, largest: Bool, plain: Bool) -> CMVideoDimensions? {
+    /// Cỡ ảnh sẽ lưu ở mức zoom này.
+    func photoSize(zoom: CGFloat, largest: Bool) -> CMVideoDimensions? {
         guard let camera = cameras[lens] else { return nil }
         return RearPhotoSize.pick(from: camera.device.activeFormat.supportedMaxPhotoDimensions, lens: lens,
-                                  lensZoom: zoom / camera.baseZoom, largest: largest, plain: plain)
+                                  lensZoom: zoom / camera.baseZoom, largest: largest)
     }
 
     /// Chụp một tấm. `angle`: chiều đang cầm máy. Trả về nil nếu camera chưa sẵn sàng.
     func capture(zoom: CGFloat, largest: Bool, plain: Bool, flash: AVCaptureDevice.FlashMode, angle: CGFloat,
                  completion: @escaping (Int64, RearPhoto?) -> Void) -> PhotoShot? {
         guard session.isRunning, let connection = output.connection(with: .video), connection.isActive, connection.isEnabled,
-              let size = photoSize(zoom: zoom, largest: largest, plain: plain) else { return nil }
+              let camera = cameras[lens], let target = photoSize(zoom: zoom, largest: largest) else { return nil }
+        let size = RearPhotoSize.request(for: target, from: camera.device.activeFormat.supportedMaxPhotoDimensions, plain: plain)
         // Ảnh để nguyên: ghi chiều cầm máy thẳng vào file. Ảnh còn phải làm đẹp: giữ chiều dọc, xoay sau khi xong.
         let wanted = plain && connection.isVideoRotationAngleSupported(angle) ? angle : 90
         if connection.isVideoRotationAngleSupported(wanted) { connection.videoRotationAngle = wanted }
@@ -181,13 +189,13 @@ final class RearPhotoCamera {
             : AVCapturePhotoSettings()
         settings.maxPhotoDimensions = RearPhotoSize.pixels(size) <= RearPhotoSize.pixels(output.maxPhotoDimensions)
             ? size : output.maxPhotoDimensions
-        // 24 MP chỉ có ở mức kỹ nhất. Ảnh còn phải làm đẹp thì lấy mức vừa, để iOS đưa ngay bản hoàn chỉnh.
+        // 24 MP chỉ có ở mức kỹ nhất. Ảnh còn phải sửa thì lấy mức vừa, để iOS đưa ngay bản hoàn chỉnh.
         settings.photoQualityPrioritization = plain ? output.maxPhotoQualityPrioritization : .balanced
         if flash != .off, output.supportedFlashModes.contains(flash) { settings.flashMode = flash }
 
         let id = settings.uniqueID
         let shot = PhotoShot(id: id, name: "sau \(lens.rawValue)") { data, isProxy in
-            completion(id, data.map { RearPhoto(data: $0, isProxy: isProxy, turn: turn) })
+            completion(id, data.map { RearPhoto(data: $0, isProxy: isProxy, turn: turn, pixels: RearPhotoSize.pixels(target)) })
         }
         output.capturePhoto(with: settings, delegate: shot)
         return shot

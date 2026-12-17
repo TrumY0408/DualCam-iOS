@@ -183,24 +183,39 @@ struct ContentView: View {
                     .buttonStyle(.plain)
                     .disabled(!model.canChoosePhotoSize)
                 } else {
-                    Button {
-                        model.toggleFrameRate()
-                    } label: {
-                        HStack(spacing: 4) {
+                    // Như app Camera: chạm nửa trái đổi Full HD ↔ 4K, chạm nửa phải đổi 60 ↔ 30.
+                    HStack(spacing: 0) {
+                        Button {
+                            model.toggleFourK()
+                        } label: {
                             Text(model.resolutionLabel)
                                 .font(.system(size: 12, weight: .bold))
-                            Text("·")
-                            Text("\(model.fps)")
-                                .font(.system(size: 12, weight: .bold))
-                                .foregroundStyle(model.fps >= 60 ? Color.yellow : Color.white)
-                            Text("FPS")
-                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(model.fourK ? Color.yellow : Color.white)
+                                .padding(.leading, 12)
+                                .padding(.trailing, 5)
+                                .frame(height: 30)
+                                .contentShape(Rectangle())
                         }
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 10)
-                        .frame(height: 30)
-                        .background(Capsule().fill(Color.black.opacity(0.4)))
+                        .accessibilityLabel("Độ phân giải \(model.resolutionLabel)")
+                        Text("·")
+                        Button {
+                            model.toggleFrameRate()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text("\(model.fps)")
+                                    .font(.system(size: 12, weight: .bold))
+                                    .foregroundStyle(model.fps >= 60 ? Color.yellow : Color.white)
+                                Text("FPS")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .padding(.leading, 5)
+                            .padding(.trailing, 12)
+                            .frame(height: 30)
+                            .contentShape(Rectangle())
+                        }
                     }
+                    .foregroundStyle(Color.white)
+                    .background(Capsule().fill(Color.black.opacity(0.4)))
                     .buttonStyle(.plain)
                 }
                 if model.showFaceBoxes && model.faceCount > 0 {
@@ -508,7 +523,7 @@ struct ControlsPanel: View {
                 }
                 PanelButton(icon: "pip.fill", title: model.mode == .photo ? "CAM TRƯỚC" : "QUAY KÉP", active: model.dualCapture,
                             enabled: model.supportsDualCapture) {
-                    model.dualCapture.toggle()
+                    model.toggleDualCapture()
                 }
                 PanelButton(icon: model.layout == .pip ? "pip" : "rectangle.split.1x2",
                             title: model.layout == .pip ? "Ô NHỎ" : "CHIA ĐÔI",
@@ -525,6 +540,10 @@ struct ControlsPanel: View {
                 }
                 PanelButton(icon: "figure.run", title: "CHỐNG RUNG", active: model.stabilization) {
                     model.stabilization.toggle()
+                }
+                PanelButton(icon: "4k.tv", title: "4K 60", active: model.fourK,
+                            enabled: model.canShootFourK && !model.isRecording && model.mode == .video) {
+                    model.toggleFourK()
                 }
                 PanelButton(icon: "speedometer", title: "\(model.fps) FPS", active: model.fps >= 60,
                             enabled: !model.isRecording && model.mode == .video) {

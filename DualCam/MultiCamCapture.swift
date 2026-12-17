@@ -70,16 +70,23 @@ final class MultiCamCapture: NSObject {
     /// Chế độ ẢNH chỉ dùng camera sau: phiên riêng cho 3 ống kính sau, đủ 24 / 48 MP như app Camera.
     private var rear: RearPhotoCamera?
     private let rearPreview = AVCaptureVideoDataOutput()
-    /// Người dùng muốn chụp bằng riêng camera sau, và phiên đó đang mở.
-    private var rearWanted = false
-    private var rearActive = false
-    private var rearErrors = 0
+    /// Quay 4K 60: cũng chỉ dùng camera sau, phiên riêng có micro.
+    private var fourK: RearVideoCamera?
+    /// Các phiên chỉ có camera sau. `soloWanted`: loại người dùng chọn. `solo`: loại đang mở (nil = phiên hai camera).
+    private enum Solo { case photo, fourK }
+    private var soloWanted: Solo?
+    private var solo: Solo?
+    private var soloErrors: [Solo: Int] = [:]
+    private var rearActive: Bool { solo == .photo }
+    private var fourKActive: Bool { solo == .fourK }
+    /// Camera sau của máy này quay được 4K 60.
+    private(set) var supportsFourK = false
     private var photoLargest = false
     private var photoPlain = true
 
     private(set) var backDevice: AVCaptureDevice?
     private(set) var frontDevice: AVCaptureDevice?
-    /// "FHD" khi chạy 1080p, "720p" khi phải hạ độ phân giải.
+    /// "FHD" khi chạy 1080p, "720p" khi phải hạ độ phân giải, "4K" khi quay bằng riêng camera sau.
     private(set) var resolutionLabel = "FHD"
     /// Số khung/giây của video ghép (theo camera sau).
     private(set) var activeFPS = 30
@@ -98,6 +105,8 @@ final class MultiCamCapture: NSObject {
     var onFrameRateChange: ((Int) -> Void)?
     /// Gọi khi camera phải tạm dừng hoặc không bật được một tính năng (chuỗi để hiện cho người dùng).
     var onNotice: ((String) -> Void)?
+    /// Gọi khi phiên 4K hỏng liên tục nên đã quay về Full HD.
+    var onFourKLost: (() -> Void)?
     /// Gọi khi chống rung không bật được cùng cấu hình hiện tại.
     var onStabilizationRejected: (() -> Void)?
     /// Gọi khi zoom bằng nút Camera Control của iPhone 16.
@@ -174,8 +183,17 @@ final class MultiCamCapture: NSObject {
         super.init()
     }
 
-    /// Phiên camera đang dùng: quay kép, hoặc chụp ảnh bằng riêng camera sau.
-    private var live: AVCaptureSession { rearActive ? rear?.session ?? session : session }
+    /// Phiên camera đang dùng: quay kép, hoặc phiên chỉ có camera sau.
+    private var live: AVCaptureSession {
+        switch solo {
+        case .photo: return rear?.session ?? session
+        case .fourK: return fourK?.session ?? session
+        case nil: return session
+        }
+    }
+
+    /// Nơi nhận hình quay của camera sau.
+    private var backVideo: AVCaptureVideoDataOutput { fourKActive ? fourK?.output ?? backOutput : backOutput }
 
     /// Camera làm "nhịp" cho khung ghép: cam sau khi quay kép, camera đang mở khi chỉ có 1 camera.
     private var clockDevice: AVCaptureDevice? {
@@ -238,6 +256,14 @@ final class MultiCamCapture: NSObject {
                 completion(self.activeFPS)
                 return
             }
+            if self.fourKActive {
+                // Định dạng 4K chạy được cả 30 và 60: chỉ đổi tốc độ, hình không khựng.
+                self.backFPS = fps
+                self.activeFPS = fps
+                self.applyRates()
+                completion(self.activeFPS)
+                return
+            }
             // Dừng phiên trong lúc thử cấu hình để không bao giờ chạy cấu hình vượt sức phần cứng.
             let wasRunning = self.session.isRunning
             if wasRunning { self.session.stopRunning() }
@@ -249,35 +275,42 @@ final class MultiCamCapture: NSObject {
     }
 
     /// Đổi giữa quay video (9:16) và chụp ảnh (4:3, ảnh lớn nhất máy cho). Trả về số fps thực tế.
-    /// `rearOnly`: chỉ chụp camera sau, dùng phiên riêng để có 24 / 48 MP.
-    func setPhotoMode(_ on: Bool, rearOnly: Bool, preferredFPS: Int, completion: @escaping (Int) -> Void) {
+    /// `rearOnly`: chỉ dùng camera sau, bằng phiên riêng: ảnh có 24 / 48 MP, video có 4K 60.
+    func setMode(photo: Bool, rearOnly: Bool, preferredFPS: Int, completion: @escaping (Int) -> Void) {
         sessionQueue.async {
-            let wantsRear = on && rearOnly && self.isMultiCam
-            guard self.isConfigured, on != self.photoMode || wantsRear != self.rearWanted else {
+            let wanted: Solo? = rearOnly && self.isMultiCam ? (photo ? .photo : .fourK) : nil
+            guard self.isConfigured, photo != self.photoMode || wanted != self.soloWanted else {
                 completion(self.activeFPS)
                 return
             }
-            self.switchPhoto(on: on, wantsRear: wantsRear, preferredFPS: preferredFPS)
+            self.switchCameras(photo: photo, wanted: wanted, preferredFPS: preferredFPS)
             completion(self.activeFPS)
         }
     }
 
-    private func switchPhoto(on: Bool, wantsRear: Bool, preferredFPS: Int) {
+    private func switchCameras(photo: Bool, wanted: Solo?, preferredFPS: Int) {
         waitForShots()
-        photoMode = on
-        rearWanted = wantsRear
-        if on, horizon == nil, let back = backDevice {
+        photoMode = photo
+        soloWanted = wanted
+        if photo, horizon == nil, let back = backDevice {
             horizon = AVCaptureDevice.RotationCoordinator(device: back, previewLayer: nil)
         }
         let wasRunning = live.isRunning
         if wasRunning { live.stopRunning() }
-        let leaving = rearActive
-        if leaving { leaveRear() }
-        if !(wantsRear && enterRear()) {
+        let leaving = solo != nil
+        if leaving { leaveSolo() }
+        let opened: Bool
+        switch wanted {
+        case .photo: opened = enterRear()
+        case .fourK: opened = enterFourK(preferredFPS: preferredFPS)
+        case nil: opened = false
+        }
+        if !opened {
             applyBestFormats(preferredFPS: preferredFPS)
             if leaving {
-                // Zoom đã đổi trong lúc chụp ảnh: mở lại đúng ống kính cho quay kép.
+                // Zoom đã đổi trong lúc đó: mở lại đúng ống kính cho quay kép.
                 desiredDisplayZoom = pickBackLens(for: desiredDisplayZoom, settled: true)
+                if let back = backDevice, let front = frontDevice { observeSystemPressure(on: [back, front]) }
                 if #available(iOS 18.0, *), let back = backDevice { installCameraControl(back: back) }
             }
         }
@@ -285,11 +318,68 @@ final class MultiCamCapture: NSObject {
         applyDeviceState()
     }
 
+    /// Nhả camera sau khỏi phiên quay kép để phiên riêng của nó dùng (cả hai phiên đều đang dừng).
+    private func releaseBack(_ input: AVCaptureDeviceInput) {
+        removePhotoOutputs()
+        session.beginConfiguration()
+        session.removeInput(input)
+        session.commitConfiguration()
+    }
+
+    /// Đóng phiên chỉ có camera sau, trả camera sau về phiên quay kép. Gọi xong phải chọn lại định dạng.
+    private func leaveSolo() {
+        if rearActive { rear?.close() }
+        if fourKActive { fourK?.close() }
+        solo = nil
+        photoReady = false
+        photoMegapixels = [:]
+        lastFacePoint[.back] = nil
+        guard let backInput else { return }
+        backDevice = backInput.device
+        backMultiplier = [mainBack, wideBack, teleBack].compactMap { $0 }
+            .first { $0.device === backInput.device }?.multiplier ?? 1
+        // Phiên riêng để lại định dạng không chạy được cùng camera trước: đổi trước khi gắn lại.
+        _ = selectFormat(for: backInput.device, height: 1080, fps: 30)
+        session.beginConfiguration()
+        do {
+            try attach(backInput, to: backOutput, mirrored: false)
+        } catch {
+            Log.camera.error("khong gan lai duoc camera sau: \(error.localizedDescription, privacy: .public)")
+        }
+        session.commitConfiguration()
+    }
+
+    // MARK: - Quay 4K 60 bằng riêng camera sau
+
+    private func enterFourK(preferredFPS: Int) -> Bool {
+        guard supportsFourK, let backInput, soloErrors[.fourK, default: 0] < 3 else { return false }
+        if fourK == nil, let device = RearVideoCamera.findDevice() {
+            fourK = RearVideoCamera(device: device, delegate: self, queue: dataQueue)
+        }
+        guard let fourK else { return false }
+        releaseBack(backInput)
+        guard fourK.open(fps: preferredFPS) else {
+            Log.camera.error("khong mo duoc phien 4K")
+            leaveSolo()
+            return false
+        }
+        solo = .fourK
+        photoReady = false
+        backDevice = fourK.device
+        backMultiplier = Self.lensInfo(for: fourK.device).multiplier
+        backFPS = preferredFPS
+        activeFPS = preferredFPS
+        resolutionLabel = "4K"
+        lastFacePoint[.back] = nil
+        observeSystemPressure(on: [fourK.device])
+        if #available(iOS 18.0, *) { installCameraControl(back: fourK.device) }
+        return true
+    }
+
     // MARK: - Chụp ảnh bằng riêng camera sau
 
-    /// Nhả camera sau khỏi phiên quay kép rồi mở phiên chụp ảnh (cả hai phiên đều đang dừng).
     private func enterRear() -> Bool {
-        guard let backInput, rearErrors < 3 else { return false }
+        guard let backInput, soloErrors[.photo, default: 0] < 3 else { return false }
         if rear == nil {
             // Chỉ đặt kiểu màu; cỡ khung để iOS tự chọn vừa màn hình (4:3, khác khung video).
             rearPreview.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
@@ -300,41 +390,17 @@ final class MultiCamCapture: NSObject {
                                    teleZoom: info?.teleZoom ?? lens.teleZoom)
         }
         guard let rear else { return false }
-        removePhotoOutputs()
-        session.beginConfiguration()
-        session.removeInput(backInput)
-        session.commitConfiguration()
+        releaseBack(backInput)
         guard rear.open(rear.wanted(for: desiredDisplayZoom, settled: true)) else {
-            leaveRear()
+            rear.close()
+            leaveSolo()
             return false
         }
-        rearActive = true
+        solo = .photo
         photoReady = true
         activeFPS = 30
         rearLensChanged()
         return true
-    }
-
-    /// Đóng phiên chụp ảnh, trả camera sau về phiên quay kép. Gọi xong phải chọn lại định dạng.
-    private func leaveRear() {
-        rear?.close()
-        rearActive = false
-        photoReady = false
-        photoMegapixels = [:]
-        lastFacePoint[.back] = nil
-        guard let backInput else { return }
-        backDevice = backInput.device
-        backMultiplier = [mainBack, wideBack, teleBack].compactMap { $0 }
-            .first { $0.device === backInput.device }?.multiplier ?? 1
-        // Phiên ảnh để lại định dạng không chạy được cùng camera trước: đổi trước khi gắn lại.
-        _ = selectFormat(for: backInput.device, height: 1080, fps: 30)
-        session.beginConfiguration()
-        do {
-            try attach(backInput, to: backOutput, mirrored: false)
-        } catch {
-            Log.camera.error("khong gan lai duoc camera sau: \(error.localizedDescription, privacy: .public)")
-        }
-        session.commitConfiguration()
     }
 
     private func rearLensChanged() {
@@ -372,7 +438,7 @@ final class MultiCamCapture: NSObject {
     }
 
     private func updatePhotoSize() {
-        guard rearActive, let size = rear?.photoSize(zoom: desiredDisplayZoom, largest: photoLargest, plain: photoPlain)
+        guard rearActive, let size = rear?.photoSize(zoom: desiredDisplayZoom, largest: photoLargest)
         else { return }
         photoMegapixels = [.back: RearPhotoSize.megapixels(size)]
     }
@@ -436,8 +502,9 @@ final class MultiCamCapture: NSObject {
 
     /// Cài đặt âm thanh cho AVAssetWriter, nil nếu không có micro.
     var audioSettingsForRecording: [String: Any]? {
-        guard hasAudio else { return nil }
-        if let recommended = audioOutput.recommendedAudioSettingsForAssetWriter(writingTo: .mov) {
+        let output = fourKActive ? fourK?.audio ?? audioOutput : audioOutput
+        guard fourKActive ? fourK?.hasAudio == true : hasAudio else { return nil }
+        if let recommended = output.recommendedAudioSettingsForAssetWriter(writingTo: .mov) {
             return recommended
         }
         return [
@@ -456,7 +523,7 @@ final class MultiCamCapture: NSObject {
     func setBackZoom(_ displayZoom: CGFloat, settled: Bool) {
         sessionQueue.async {
             if self.rearActive { self.pickRearLens(for: displayZoom, settled: settled) }
-            let wanted = self.rearActive ? displayZoom : self.pickBackLens(for: displayZoom, settled: settled)
+            let wanted = self.solo != nil ? displayZoom : self.pickBackLens(for: displayZoom, settled: settled)
             self.desiredDisplayZoom = wanted
             guard let device = self.backDevice else { return }
             let zoom = self.deviceZoomFactor(forDisplay: wanted, device: device)
@@ -504,7 +571,7 @@ final class MultiCamCapture: NSObject {
     /// Đổi sang cách chạy hợp với vai trò hiện tại. Đang quay thì để yên cho video khỏi khựng.
     private func refreshPlan() {
         guard isMultiCam, isConfigured, !photoReady else { return }
-        if !isRecording, let plan = wantedPlan(), plan != activePlan {
+        if solo == nil, !isRecording, let plan = wantedPlan(), plan != activePlan {
             applyPlan(plan)
             logPlan()
             applyDeviceState()
@@ -525,7 +592,7 @@ final class MultiCamCapture: NSObject {
         guard let device = backDevice else { return }
         let format = device.activeFormat
         let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
-        let stabilizer = backOutput.connection(with: .video)?.activeVideoStabilizationMode.rawValue ?? -1
+        let stabilizer = backVideo.connection(with: .video)?.activeVideoStabilizationMode.rawValue ?? -1
         let shutter = device.exposureDuration.seconds * 1000
         Log.camera.notice("hinh cam sau: \(dims.width)x\(dims.height) gop=\(format.isVideoBinned) zoom=\(Double(device.videoZoomFactor)) chong rung=\(stabilizer) hdr=\(device.isVideoHDREnabled) mau=\(device.activeColorSpace.rawValue) man trap=\(shutter)ms iso=\(device.iso) lay net=\(device.lensPosition) dang lay net=\(device.isAdjustingFocus)")
     }
@@ -555,7 +622,7 @@ final class MultiCamCapture: NSObject {
                 onFrameRateChange?(fps)
             }
         }
-        guard isMultiCam, let front = frontDevice else { return }
+        guard isMultiCam, solo == nil, let front = frontDevice else { return }
         setRate(rate(allowedFrontFPS, for: front, level: front.systemPressureState.level), on: front)
     }
 
@@ -577,7 +644,7 @@ final class MultiCamCapture: NSObject {
     /// Chọn ống kính cho mức zoom: từ 1x dùng ống chính; dưới 1x mở camera có ống góc rộng, từ mức tele mở
     /// camera có ống tele. Trả về mức zoom dùng được. `settled` = đã chọn xong (bấm nút hoặc nhấc tay).
     private func pickBackLens(for zoom: CGFloat, settled: Bool) -> CGFloat {
-        guard isMultiCam, isConfigured, let mainBack else { return zoom }
+        guard isMultiCam, isConfigured, solo == nil, let mainBack else { return zoom }
         let other = zoom < 1 ? wideBack : teleBack
         let target = lens.needsOtherLens(at: zoom) ? other ?? mainBack : mainBack
         let needsWide = zoom < 1 && target.device === wideBack?.device
@@ -833,6 +900,8 @@ final class MultiCamCapture: NSObject {
         if isMultiCam, let backInput {
             mainBack = BackCamera(device: back, input: backInput, multiplier: lens.multiplier)
             findOtherBacks(with: front)
+            supportsFourK = RearVideoCamera.findDevice() != nil
+            Log.camera.notice("camera sau quay 4K 60: \(self.supportsFourK)")
             logPlan()
             logFormats(back: back, front: front)
         }
@@ -854,11 +923,12 @@ final class MultiCamCapture: NSObject {
             guard let self else { return }
             self.sessionQueue.async {
                 guard source === self.live else { return }
-                if self.rearActive {
-                    // Phiên chụp ảnh hỏng nhiều lần: quay về cách chụp cùng camera trước.
-                    self.rearErrors += 1
-                    if self.rearErrors >= 3 {
-                        self.switchPhoto(on: true, wantsRear: true, preferredFPS: self.backFPS)
+                if let solo = self.solo {
+                    // Phiên riêng của camera sau hỏng nhiều lần: quay về phiên hai camera.
+                    self.soloErrors[solo, default: 0] += 1
+                    if self.soloErrors[solo, default: 0] >= 3, !self.isRecording {
+                        self.switchCameras(photo: self.photoMode, wanted: solo, preferredFPS: self.backFPS)
+                        if solo == .fourK { self.onFourKLost?() }
                     }
                 }
                 if !self.live.isRunning { self.live.startRunning() }
@@ -1432,7 +1502,7 @@ final class MultiCamCapture: NSObject {
     }
 
     private func applyStabilization() {
-        guard let connection = backOutput.connection(with: .video) else { return }
+        guard let connection = backVideo.connection(with: .video) else { return }
         let supported = connection.isVideoStabilizationSupported
             && backDevice?.activeFormat.isVideoStabilizationModeSupported(.standard) == true
         // Chống rung cắt bớt mép hình: ở chế độ ẢNH phải tắt để khung xem trước khớp với ảnh chụp ra.
@@ -1445,7 +1515,7 @@ final class MultiCamCapture: NSObject {
         }
         Log.camera.notice("chong rung: ho tro=\(supported) hardware=\(self.multiCamCost) pressure=\(self.pressureCost)")
         // Vượt sức phần cứng thì cả phiên camera sẽ dừng: thà tắt chống rung.
-        if !supported || multiCamCost > 1.0 {
+        if !supported || (solo == nil && multiCamCost > 1.0) {
             connection.preferredVideoStabilizationMode = .off
             stabilizationOn = false
             onStabilizationRejected?()
@@ -1485,7 +1555,7 @@ final class MultiCamCapture: NSObject {
     @available(iOS 18.0, *)
     private func installCameraControl(back: AVCaptureDevice) {
         // Mỗi mục chỉ gắn được vào một phiên: gỡ khỏi phiên kia trước.
-        for other in [self.session, rear?.session].compactMap({ $0 }) where other !== live && !other.controls.isEmpty {
+        for other in [self.session, rear?.session, fourK?.session].compactMap({ $0 }) where other !== live && !other.controls.isEmpty {
             other.beginConfiguration()
             for control in other.controls { other.removeControl(control) }
             other.commitConfiguration()
@@ -1537,7 +1607,7 @@ final class MultiCamCapture: NSObject {
     private func handleSystemPressure(_ state: AVCaptureDevice.SystemPressureState, device: AVCaptureDevice) {
         sessionQueue.async {
             // Chế độ 1 camera: bỏ qua camera đang tắt.
-            guard !self.rearActive, self.isMultiCam || device === self.clockDevice else { return }
+            guard !self.rearActive, (self.isMultiCam && self.solo == nil) || device === self.clockDevice else { return }
             let isClock = device === self.clockDevice
             Log.camera.notice("nhiet \(state.level.rawValue, privacy: .public) clock=\(isClock)")
             guard state.level != .shutdown else { return }
@@ -1567,12 +1637,13 @@ extension MultiCamCapture: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptu
     func captureOutput(_ output: AVCaptureOutput,
                        didOutput sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        if output === backOutput || output === rearPreview {
-            processor?.handleVideo(sampleBuffer, side: .back)
-        } else if output === frontOutput {
+        if output === frontOutput {
             processor?.handleVideo(sampleBuffer, side: .front)
-        } else if output === audioOutput {
+        } else if output is AVCaptureAudioDataOutput {
             processor?.handleAudio(sampleBuffer)
+        } else {
+            // Camera sau của phiên nào đang chạy cũng vậy: quay kép, chụp ảnh hoặc 4K.
+            processor?.handleVideo(sampleBuffer, side: .back)
         }
     }
 
@@ -1580,7 +1651,7 @@ extension MultiCamCapture: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptu
     func captureOutput(_ output: AVCaptureOutput,
                        didDrop sampleBuffer: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
-        guard output === backOutput || output === frontOutput else { return }
+        guard output !== rearPreview, output is AVCaptureVideoDataOutput else { return }
         let reason = CMGetAttachment(sampleBuffer, key: kCMSampleBufferAttachmentKey_DroppedFrameReason,
                                      attachmentModeOut: nil) as? String
         if reason == kCMSampleBufferDroppedFrameReason_OutOfBuffers as String {

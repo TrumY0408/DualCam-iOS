@@ -63,6 +63,29 @@ final class PipelineTests: XCTestCase {
         assertComposite(singleImage, "lay hinh 4K, khong luu rieng")
     }
 
+    /// Quay 4K bằng riêng camera sau: file phải đủ 2160x3840, đúng màu và chiều, kể cả khi lọc màu. Chụp nhanh lúc đó
+    /// cũng đủ điểm ảnh 4K.
+    func testRecordsFourKFromBackCamera() async throws {
+        var settings = RenderSettings()
+        settings.dualCapture = false
+        for filter in [ColorFilter.original, .warm] {
+            settings.colorFilter = filter
+            let files = try await record(frames: 45, separate: false, settings: settings, backScale: 2, fourK: true)
+            let main = try XCTUnwrap(files.main, "khong co video 4K: \(files.problem ?? "?")")
+            try await checkVideo(main, minimumDuration: 1, size: CGSize(width: 2160, height: 3840))
+            let image = try await frame(of: main)
+            XCTAssertEqual([image.width, image.height], [2160, 3840])
+            for x in [4.0, 1080, 2155] {
+                assertColor(image, at: CGPoint(x: x, y: 8), is: .red, "4K \(filter.rawValue), mep tren")
+                assertColor(image, at: CGPoint(x: x, y: 3830), is: .blue, "4K \(filter.rawValue), mep duoi")
+            }
+            let data = try await takePhoto(settings: settings, backScale: 2)
+            let photo = try XCTUnwrap(UIImage(data: data)?.cgImage)
+            XCTAssertEqual([photo.width, photo.height], [2160, 3840])
+            assertColor(photo, at: CGPoint(x: 1080, y: 8), is: .red, "anh tu khung 4K")
+        }
+    }
+
     /// Lấy hình cao hơn Full HD khi máy kham được, nóng quá thì lùi về Full HD nét.
     func testPrefersLargerBackCameraOnlyWhenCool() {
         let plans = CapturePlan.wanted(frontSmall: true, backSmall: false, separate: false, highRate: true, largerHeights: [2160])
@@ -373,6 +396,25 @@ final class PipelineTests: XCTestCase {
         XCTAssertNil(missing)
     }
 
+    /// Ảnh camera sau có lọc màu / làm đẹp vẫn đủ điểm ảnh: 48 MP giữ 48 MP, mức 24 MP thì thu từ 48 về đúng 5712x4284.
+    @MainActor
+    func testEditedPhotoKeepsFullResolution() async throws {
+        let original = try makePhoto(width: 6048, height: 8064, top: .red, bottom: .blue)
+        var settings = RenderSettings()
+        settings.shape = .photo
+        settings.dualCapture = false
+        settings.colorFilter = .warm
+        settings.beautyBack = .standard
+        let full = try await picture(CameraPhotos(back: original, maxPixels: 6048 * 8064), settings)
+        XCTAssertEqual([full.width, full.height], [6048, 8064])
+        assertColor(full, at: CGPoint(x: 3000, y: 4), is: .red, "48 MP, mep tren")
+        assertColor(full, at: CGPoint(x: 3000, y: 8058), is: .blue, "48 MP, mep duoi")
+        let medium = try await picture(CameraPhotos(back: original, turn: 90, maxPixels: 4284 * 5712), settings)
+        XCTAssertEqual([medium.width, medium.height], [5712, 4284])
+        assertColor(medium, at: CGPoint(x: 5708, y: 2000), is: .red, "24 MP cam ngang, ben phai")
+        assertColor(medium, at: CGPoint(x: 3, y: 2000), is: .blue, "24 MP cam ngang, ben trai")
+    }
+
     /// Ảnh camera có phần sáng HDR thì ảnh ghép cũng phải còn.
     func testPhotoKeepsHDR() async throws {
         guard #available(iOS 18.0, *) else { throw XCTSkip("Can iOS 18") }
@@ -470,9 +512,9 @@ final class PipelineTests: XCTestCase {
 
     func testRearPhotoSizeLikeCameraApp() {
         let sizes = [(4032, 3024), (5712, 4284), (8064, 6048)].map { CMVideoDimensions(width: $0.0, height: $0.1) }
-        func megapixels(_ lens: RearLens, _ zoom: CGFloat, largest: Bool = false, plain: Bool = true,
+        func megapixels(_ lens: RearLens, _ zoom: CGFloat, largest: Bool = false,
                         from list: [CMVideoDimensions]? = nil) -> Int? {
-            RearPhotoSize.pick(from: list ?? sizes, lens: lens, lensZoom: zoom, largest: largest, plain: plain)
+            RearPhotoSize.pick(from: list ?? sizes, lens: lens, lensZoom: zoom, largest: largest)
                 .map(RearPhotoSize.megapixels)
         }
         XCTAssertEqual(megapixels(.main, 1), 24)
@@ -480,7 +522,15 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(megapixels(.main, 2), 12)
         XCTAssertEqual(megapixels(.main, 1, largest: true), 48)
         XCTAssertEqual(megapixels(.main, 1.5, largest: true), 24)
-        XCTAssertEqual(megapixels(.main, 1, largest: true, plain: false), 12)
+        // Có lọc màu / làm đẹp: chụp 48 MP rồi thu về, vì iOS không đưa bản 24 MP hoàn chỉnh cho app. 12 MP thì giữ.
+        func requested(_ target: CMVideoDimensions, plain: Bool, from list: [CMVideoDimensions]? = nil) -> Int {
+            RearPhotoSize.megapixels(RearPhotoSize.request(for: target, from: list ?? sizes, plain: plain))
+        }
+        XCTAssertEqual(requested(sizes[1], plain: true), 24)
+        XCTAssertEqual(requested(sizes[1], plain: false), 48)
+        XCTAssertEqual(requested(sizes[2], plain: false), 48)
+        XCTAssertEqual(requested(sizes[0], plain: false), 12)
+        XCTAssertEqual(requested(sizes[1], plain: false, from: [sizes[0], sizes[1]]), 24)
         XCTAssertEqual(megapixels(.tele, 1, largest: true), 12)
         // Ống góc rộng chỉ có 12 và 48 MP.
         XCTAssertEqual(megapixels(.wide, 1, from: [sizes[0], sizes[2]]), 12)
@@ -615,7 +665,8 @@ final class PipelineTests: XCTestCase {
     }
 
     private func record(frames: Int, separate: Bool, pauseBetween: Range<Int>? = nil,
-                        settings: RenderSettings = RenderSettings(), backScale: Int = 1) async throws -> RecordedFiles {
+                        settings: RenderSettings = RenderSettings(), backScale: Int = 1,
+                        fourK: Bool = false) async throws -> RecordedFiles {
         let processor = makeProcessor()
         processor.settings.set(settings)
         let back = try makeCameraBuffer(top: .red, bottom: .blue, scale: backScale)
@@ -627,7 +678,7 @@ final class PipelineTests: XCTestCase {
             AVEncoderBitRateKey: 96_000
         ]
         let startError: Error? = await withCheckedContinuation { continuation in
-            processor.startRecording(audioSettings: audio, fps: 30, separate: separate, frontFPS: 30) {
+            processor.startRecording(audioSettings: audio, fps: 30, separate: separate, frontFPS: 30, fourK: fourK) {
                 continuation.resume(returning: $0)
             }
         }
@@ -654,10 +705,10 @@ final class PipelineTests: XCTestCase {
         }
     }
 
-    private func takePhoto(settings: RenderSettings = RenderSettings()) async throws -> Data {
+    private func takePhoto(settings: RenderSettings = RenderSettings(), backScale: Int = 1) async throws -> Data {
         let processor = makeProcessor()
         processor.settings.set(settings)
-        let back = try makeCameraBuffer(top: .red, bottom: .blue)
+        let back = try makeCameraBuffer(top: .red, bottom: .blue, scale: backScale)
         let front = try makeCameraBuffer(top: .green, bottom: .green)
         let time = CMTime(value: 30_000, timescale: 30)
         let frontSample = try makeSample(front, at: time)
@@ -674,14 +725,14 @@ final class PipelineTests: XCTestCase {
 
     // MARK: - Kiểm tra kết quả
 
-    private func checkVideo(_ url: URL, minimumDuration: Double) async throws {
+    private func checkVideo(_ url: URL, minimumDuration: Double, size expected: CGSize = Canvas.size) async throws {
         let asset = AVURLAsset(url: url)
         let (playable, duration) = try await asset.load(.isPlayable, .duration)
         XCTAssertTrue(playable)
         XCTAssertGreaterThan(duration.seconds, minimumDuration)
         let video = try await asset.loadTracks(withMediaType: .video)
         let size = try await XCTUnwrap(video.first).load(.naturalSize)
-        XCTAssertEqual(size, Canvas.size)
+        XCTAssertEqual(size, expected)
         let audio = try await asset.loadTracks(withMediaType: .audio)
         XCTAssertEqual(audio.count, 1, "thieu tieng")
     }

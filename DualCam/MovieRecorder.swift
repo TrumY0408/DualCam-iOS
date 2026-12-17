@@ -2,7 +2,7 @@ import AVFoundation
 import CoreImage
 
 /// Ghi khung ghép (pixel buffer đã dựng sẵn) + âm thanh micro ra file .mov
-/// (HEVC 1080x1920, 30 hoặc 60 fps), có tạm dừng / tiếp tục.
+/// (HEVC 1080x1920 hoặc 4K, 30 hoặc 60 fps), có tạm dừng / tiếp tục.
 /// Mọi hàm phải gọi trên cùng một hàng đợi.
 final class MovieRecorder {
     enum RecorderError: LocalizedError {
@@ -18,6 +18,8 @@ final class MovieRecorder {
     static let filePrefix = "DualCam-"
 
     let url: URL
+    private let width: Int
+    private let height: Int
     private let writer: AVAssetWriter
     private let videoInput: AVAssetWriterInput
     private let audioInput: AVAssetWriterInput?
@@ -107,6 +109,8 @@ final class MovieRecorder {
         }
 
         self.url = url
+        self.width = Int(size.width)
+        self.height = Int(size.height)
         self.writer = writer
         self.videoInput = videoInput
         self.audioInput = audioInput
@@ -128,9 +132,11 @@ final class MovieRecorder {
 
     // MARK: - Ghi
 
-    /// Ghi một khung 1080x1920 đã dựng sẵn, đúng kiểu điểm ảnh đã chọn lúc mở file.
+    /// Ghi một khung đã dựng sẵn, đúng kiểu điểm ảnh đã chọn lúc mở file. Khung khác cỡ (còn sót từ lúc chưa bấm quay
+    /// 4K) thì bỏ qua.
     func appendPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime) {
-        guard !finishing, !isPaused, writer.status == .writing else { return }
+        guard !finishing, !isPaused, writer.status == .writing,
+              CVPixelBufferGetWidth(pixelBuffer) == width, CVPixelBufferGetHeight(pixelBuffer) == height else { return }
 
         if resumePending {
             // Khung đầu tiên sau khi tiếp tục: cộng dồn khoảng đã dừng vào độ lệch.

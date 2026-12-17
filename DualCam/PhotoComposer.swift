@@ -9,6 +9,8 @@ struct CameraPhotos {
     /// Phải xoay thêm bao nhiêu độ theo chiều kim đồng hồ để ảnh đứng thẳng (0 = đang cầm dọc).
     var turn = 0
     var frontMirrored = true
+    /// Ảnh của từng camera lớn hơn cỡ này thì thu về trước khi sửa (nil = giữ nguyên).
+    var maxPixels: Int?
 }
 
 /// Ghép ảnh gốc của hai camera thành một ảnh 4:3 đủ điểm ảnh, lưu như app Camera: HEIC, màu Display P3, kèm
@@ -61,7 +63,7 @@ final class PhotoComposer {
         for (side, data) in sources where s.dualCapture || side == mainSide {
             // Cầm ngang mà không lật gương thì ảnh camera trước ngược đầu so với camera sau.
             let upsideDown = side == .front && sideways && !photos.frontMirrored
-            guard let data, let layer = load(data, side: side, upsideDown: upsideDown, settings: s) else { return nil }
+            guard let data, let layer = load(data, side: side, upsideDown: upsideDown, maxPixels: photos.maxPixels, settings: s) else { return nil }
             layers[side] = layer
         }
         guard let main = layers[mainSide] else { return nil }
@@ -79,7 +81,10 @@ final class PhotoComposer {
                 return scale < 0.75 ? FrameProcessor.shrink(image, by: scale, best: true) : image
             }
             let canvas = compositor.compose(back: fitted(.back), front: fitted(.front), settings: s, zoom: zoom)
-            let area = s.shape.rect.applying(CGAffineTransform(scaleX: zoom, y: zoom)).integral
+            // Làm tròn từng số, không dùng `integral`: sai số nhỏ của phép nhân làm ảnh thừa ra một hàng điểm ảnh.
+            let shape = s.shape.rect
+            let area = CGRect(x: (shape.minX * zoom).rounded(), y: (shape.minY * zoom).rounded(),
+                              width: (shape.width * zoom).rounded(), height: (shape.height * zoom).rounded())
             let cut = canvas.cropped(to: area)
                 .transformed(by: CGAffineTransform(translationX: -area.minX, y: -area.minY))
             return Self.turned(cut, by: photos.turn)
@@ -92,14 +97,22 @@ final class PhotoComposer {
     }
 
     /// Đọc ảnh, làm đẹp và lọc màu như trên màn hình.
-    private func load(_ data: Data, side: CameraSide, upsideDown: Bool, settings s: RenderSettings) -> Layer? {
-        guard let image = CIImage(data: data, options: [.applyOrientationProperty: true]),
+    private func load(_ data: Data, side: CameraSide, upsideDown: Bool, maxPixels: Int?,
+                      settings s: RenderSettings) -> Layer? {
+        guard var image = CIImage(data: data, options: [.applyOrientationProperty: true]),
               image.extent.width > 0, image.extent.height > 0 else { return nil }
         var hdr: CIImage?
         if #available(iOS 18.0, *),
            let bright = CIImage(data: data, options: [.applyOrientationProperty: true, .expandToHDR: true]),
            bright.contentHeadroom > 1.05, bright.extent == image.extent {
             hdr = bright
+        }
+        let properties = image.properties
+        let pixels = image.extent.width * image.extent.height
+        if let maxPixels, pixels > CGFloat(maxPixels) * 1.02 {
+            let scale = (CGFloat(maxPixels) / pixels).squareRoot()
+            image = FrameProcessor.shrink(image, by: scale, best: true)
+            hdr = hdr.map { FrameProcessor.shrink($0, by: scale, best: true) }
         }
 
         let params = s.beauty(for: side)
@@ -110,7 +123,7 @@ final class PhotoComposer {
             result = result.oriented(.down)
             hdr = hdr?.oriented(.down)
         }
-        return Layer(image: result, hdr: hdr, properties: image.properties)
+        return Layer(image: result, hdr: hdr, properties: properties)
     }
 
     /// Tìm mặt ngay trên ảnh vừa chụp: khớp hơn là dùng vị trí mặt của màn hình xem trước.

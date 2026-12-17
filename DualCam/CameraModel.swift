@@ -43,6 +43,9 @@ final class CameraModel: ObservableObject {
     @Published private(set) var thumbnail: UIImage?
     @Published private(set) var resolutionLabel = "FHD"
     @Published private(set) var fps = 60
+    /// Chế độ VIDEO quay 4K 60 bằng riêng camera sau (iOS không cho 4K 60 khi chạy cùng camera trước).
+    @Published private(set) var fourK = false
+    @Published private(set) var canShootFourK = false
     @Published private(set) var countdown: Int?
     /// false = máy chỉ mở được 1 camera mỗi lần (nút đổi camera để chuyển).
     @Published private(set) var supportsDualCapture = true
@@ -69,7 +72,7 @@ final class CameraModel: ObservableObject {
     @Published var backIsMain = true {
         didSet {
             pushSettings()
-            if backIsMain != oldValue { photoCamerasChanged() }
+            if backIsMain != oldValue { camerasChanged() }
         }
     }
     @Published var pipCenter = Canvas.defaultPipCenter { didSet { pushSettings() } }
@@ -77,7 +80,7 @@ final class CameraModel: ObservableObject {
     @Published var dualCapture = true {
         didSet {
             pushSettings()
-            if dualCapture != oldValue { photoCamerasChanged() }
+            if dualCapture != oldValue { camerasChanged() }
         }
     }
     /// Tự lấy nét + đo sáng theo khuôn mặt.
@@ -209,6 +212,13 @@ final class CameraModel: ObservableObject {
                 self.showToast("Chống rung không chạy được cùng 2 camera ở mức này")
             }
         }
+        capture.onFourKLost = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.fourK else { return }
+                self.setFourK(false)
+                self.showToast("Quay 4K bị lỗi trên máy này, đã về Full HD")
+            }
+        }
         capture.onPhotoSizeChange = { [weak self] sizes in
             Task { @MainActor in
                 self?.photoMegapixels = sizes
@@ -252,7 +262,11 @@ final class CameraModel: ObservableObject {
         photoMegapixels[backIsMain ? .back : .front].map { "4:3 · \($0) MP" } ?? "4:3 · HD"
     }
     /// Ảnh chụp bằng riêng camera sau: đủ điểm ảnh và xử lý như app Camera.
-    private var usesRearPhoto: Bool { mode == .photo && supportsDualCapture && !dualCapture && backIsMain }
+    private var usesRearPhoto: Bool { mode == .photo && usesOnlyRear }
+    /// Dùng phiên chỉ có camera sau: ảnh 24 / 48 MP, hoặc video 4K 60.
+    private var usesOnlyRear: Bool { supportsDualCapture && !dualCapture && backIsMain && (mode == .photo || fourK) }
+    /// Camera đang thật sự chạy 4K.
+    private var isFourKRunning: Bool { mode == .video && fourK && resolutionLabel == "4K" }
     /// Ảnh để nguyên như iOS chụp ra, không làm đẹp hay lọc màu.
     private var keepsOriginalPhoto: Bool { !beautyBack.isActive && colorFilter == .original }
     var canChoosePhotoSize: Bool { usesRearPhoto }
@@ -298,12 +312,13 @@ final class CameraModel: ObservableObject {
                 let lens = capture.lens
                 zoomMarks = lens.marks
                 minZoom = lens.minZoom
+                canShootFourK = capture.supportsFourK
                 if #available(iOS 18.0, *) {
                     let button = CameraButton(model: self, stops: lens.presets)
                     cameraButton = button
                     capture.setButtonControls(button.controls)
                 }
-                if mode == .photo { switchMode() }
+                if mode == .photo || fourK { switchMode() }
                 if achieved < preferred {
                     showToast("Quay kép trên máy này tối đa \(achieved) FPS")
                 }
@@ -426,20 +441,66 @@ final class CameraModel: ObservableObject {
         dualCapture = look.dual
         backIsMain = look.backIsMain
         isSwappingLook = false
+        aimBeauty()
     }
 
-    /// Bật tắt camera trước ở chế độ ẢNH: đổi giữa phiên chụp camera sau và phiên hai camera.
-    private func photoCamerasChanged() {
-        if mode == .photo, supportsDualCapture, !isSwappingLook { switchMode() }
+    /// Đổi camera đang hiện. ẢNH: đổi giữa phiên chụp camera sau và phiên hai camera. VIDEO đang ở 4K mà cần camera
+    /// trước thì về Full HD.
+    private func camerasChanged() {
+        guard supportsDualCapture, !isSwappingLook else { return }
+        aimBeauty()
+        if mode == .photo {
+            switchMode()
+        } else if fourK {
+            fourK = false
+            showToast("Về Full HD: 4K 60 chỉ quay được bằng riêng camera sau")
+            switchMode()
+        }
+    }
+
+    /// Bảng làm đẹp chỉnh sẵn camera đang hiện, để kéo thanh là thấy ngay trên hình.
+    private func aimBeauty() {
+        let target: CameraSide = !dualCapture && backIsMain ? .back : .front
+        if beautyTarget != target { beautyTarget = target }
+    }
+
+    /// Full HD ↔ 4K 60 (chỉ camera sau), khi chưa quay.
+    func toggleFourK() {
+        guard isConfigured, !isRecording, !isSwitchingMode, mode == .video else { return }
+        guard canShootFourK else {
+            showToast("Máy này không quay được 4K 60")
+            return
+        }
+        setFourK(!fourK)
+        showToast(fourK ? "4K 60 bằng riêng camera sau" : "Full HD, quay cả hai camera")
+    }
+
+    private func setFourK(_ on: Bool) {
+        guard on != fourK else { return }
+        isSwappingLook = true
+        fourK = on
+        dualCapture = !on
+        backIsMain = true
+        isSwappingLook = false
+        aimBeauty()
+        if on { preferredFPS = 60 }
+        switchMode()
+    }
+
+    /// Đang quay 4K thì không bật được camera trước: phiên 4K chỉ có camera sau.
+    private var refusesFrontCamera: Bool {
+        guard isRecording, isFourKRunning else { return false }
+        showToast("Đang quay 4K bằng camera sau. Dừng quay rồi mới đổi camera")
+        return true
+    }
+
+    func toggleDualCapture() {
+        if !refusesFrontCamera { dualCapture.toggle() }
     }
 
     /// Ảnh 24 MP ↔ 48 MP, như nút HEIF Max của app Camera.
     func togglePhotoSize() {
         guard usesRearPhoto else { return }
-        guard keepsOriginalPhoto else {
-            showToast("Tắt làm đẹp camera sau và bộ lọc để chụp ảnh lớn")
-            return
-        }
         photoLargest.toggle()
         showToast(photoLargest ? "Ảnh 48 MP ở ống kính có hỗ trợ, khi không phóng to" : "Ảnh 24 MP như app Camera")
     }
@@ -449,15 +510,20 @@ final class CameraModel: ObservableObject {
         pushSettings()
         guard isConfigured else { return }
         isSwitchingMode = true
-        let photo = mode == .photo, rear = usesRearPhoto
-        capture.setPhotoMode(photo, rearOnly: rear, preferredFPS: preferredFPS) { [weak self] achieved in
+        let photo = mode == .photo, rear = usesOnlyRear
+        capture.setMode(photo: photo, rearOnly: rear, preferredFPS: preferredFPS) { [weak self] achieved in
             Task { @MainActor in
                 // Người dùng đã đổi lần nữa: chờ lần sau cùng.
-                guard let self, (self.mode == .photo) == photo, self.usesRearPhoto == rear else { return }
+                guard let self, (self.mode == .photo) == photo, self.usesOnlyRear == rear else { return }
                 self.isSwitchingMode = false
                 self.fps = achieved
                 self.resolutionLabel = self.capture.resolutionLabel
                 self.photoMegapixels = self.capture.photoMegapixels
+                if !photo, rear, !self.isFourKRunning {
+                    self.setFourK(false)
+                    self.showToast("Không mở được 4K 60, giữ Full HD")
+                    return
+                }
                 if self.recordWhenReady {
                     self.recordWhenReady = false
                     self.startRecording()
@@ -512,7 +578,7 @@ final class CameraModel: ObservableObject {
         showToast(selfTimer == .off ? "Tắt hẹn giờ" : "Hẹn giờ \(selfTimer.rawValue) giây")
     }
 
-    /// Đổi Full HD 30 ↔ 60 fps (không đổi được khi đang quay).
+    /// Đổi 30 ↔ 60 fps (không đổi được khi đang quay).
     func toggleFrameRate() {
         guard isConfigured, !isRecording, mode == .video else { return }
         let requested = preferredFPS == 60 ? 30 : 60
@@ -525,7 +591,7 @@ final class CameraModel: ObservableObject {
                 if achieved < requested {
                     self.showToast("Quay kép trên máy này tối đa \(achieved) FPS")
                 } else {
-                    self.showToast("Full HD \(achieved) FPS")
+                    self.showToast("\(self.isFourKRunning ? "4K" : "Full HD") \(achieved) FPS")
                 }
             }
         }
@@ -548,6 +614,10 @@ final class CameraModel: ObservableObject {
     }
 
     func swapCameras() {
+        if refusesFrontCamera {
+            syncCameraButton()
+            return
+        }
         backIsMain.toggle()
         guard !supportsDualCapture else { return }
         // Một camera: phải đóng camera này, mở camera kia.
@@ -562,9 +632,10 @@ final class CameraModel: ObservableObject {
 
     private var maxZoom: CGFloat { mode == .photo ? LensInfo.maxPhotoZoom : LensInfo.maxVideoZoom }
 
-    /// Khoảng zoom kéo được. Đang quay thì không mở được ống góc rộng nên dừng ở 1x.
+    /// Khoảng zoom kéo được. Đang quay Full HD thì không mở được ống góc rộng nên dừng ở 1x; quay 4K thì đổi ống
+    /// kính thoải mái.
     var zoomRange: ClosedRange<CGFloat> {
-        (isRecording && zoom >= 0.95 ? max(1, minZoom) : minZoom)...maxZoom
+        (isRecording && !isFourKRunning && zoom >= 0.95 ? max(1, minZoom) : minZoom)...maxZoom
     }
 
     /// Zoom hiển thị (0.5x / 1x / 2x / 5x...). Máy nhiều ống kính tự chuyển ống thật.
@@ -700,7 +771,7 @@ final class CameraModel: ObservableObject {
             return
         }
         // Riêng camera sau: lưu đúng file iOS chụp ra (24 / 48 MP, HDR, đủ thông tin). Chỉ dựng lại khi có làm
-        // đẹp hoặc lọc màu.
+        // đẹp hoặc lọc màu, vẫn đủ điểm ảnh.
         let original = keepsOriginalPhoto
         capture.captureRear(flash: flash) { photo in
             guard let photo else {
@@ -710,7 +781,7 @@ final class CameraModel: ObservableObject {
             if original, photo.turn == 0 {
                 keep(photo.data, photo.isProxy)
             } else {
-                finish(CameraPhotos(back: photo.data, turn: photo.turn))
+                finish(CameraPhotos(back: photo.data, turn: photo.turn, maxPixels: photo.pixels))
             }
         }
     }
@@ -786,7 +857,8 @@ final class CameraModel: ObservableObject {
         processor.startRecording(audioSettings: capture.audioSettingsForRecording,
                                  fps: fps,
                                  separate: saveSeparateFiles && canSaveSeparate,
-                                 frontFPS: capture.frontFrameRate) { error in
+                                 frontFPS: capture.frontFrameRate,
+                                 fourK: isFourKRunning) { error in
             guard let error else { return }
             Task { @MainActor in
                 self.resetRecordingState()
@@ -913,6 +985,8 @@ final class CameraModel: ObservableObject {
         // Về VIDEO trước: mỗi chế độ nhớ riêng cách hiện camera.
         let savedMode = mode
         mode = .video
+        let savedFourK = fourK
+        setFourK(false)
         let saved = (separate: saveSeparateFiles, stabilized: stabilization, dual: dualCapture,
                      layout: layout, backIsMain: backIsMain)
         let steps = SelfTestStep.all
@@ -960,6 +1034,7 @@ final class CameraModel: ObservableObject {
         dualCapture = saved.dual
         layout = saved.layout
         backIsMain = saved.backIsMain
+        setFourK(savedFourK)
         mode = savedMode
         toastTask?.cancel()
         toast = nil
