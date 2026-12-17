@@ -63,6 +63,10 @@ final class MultiCamCapture: NSObject {
     private let backOutput = AVCaptureVideoDataOutput()
     private let frontOutput = AVCaptureVideoDataOutput()
     private let audioOutput = AVCaptureAudioDataOutput()
+    /// Chụp ảnh thật, mỗi camera một đầu ra. Chỉ gắn vào phiên ở chế độ ẢNH, để lúc quay video máy không nặng thêm.
+    /// Một camera: dùng chung `backPhoto`.
+    private let backPhoto = AVCapturePhotoOutput()
+    private let frontPhoto = AVCapturePhotoOutput()
 
     private(set) var backDevice: AVCaptureDevice?
     private(set) var frontDevice: AVCaptureDevice?
@@ -74,6 +78,9 @@ final class MultiCamCapture: NSObject {
     private(set) var lens = LensInfo()
     /// Số khung/giây của camera trước (để ghi file riêng).
     var frontFrameRate: Int { wantedFrontFPS }
+
+    /// Cỡ ảnh chụp được của từng camera (triệu điểm ảnh). Rỗng khi không chụp được ảnh thật.
+    private(set) var photoMegapixels: [CameraSide: Int] = [:]
 
     /// Gọi khi số khung/giây thực tế thay đổi (máy nóng, đổi 30/60).
     var onFrameRateChange: ((Int) -> Void)?
@@ -102,6 +109,15 @@ final class MultiCamCapture: NSObject {
     /// Cách chạy hai camera hiện tại, và mức tải của từng cách (đo lúc camera chưa chạy).
     private var activePlan: CapturePlan?
     private var planCosts: [CapturePlan: CapturePlan.Cost] = [:]
+    /// Kết quả đo cũ theo camera và tốc độ, để đổi qua lại VIDEO / ẢNH khỏi phải đo lại.
+    private var measuredCosts: [String: [CapturePlan: CapturePlan.Cost]] = [:]
+    /// Đang ở chế độ ẢNH, và camera đã chạy được kiểu chụp ảnh thật (4:3) chưa.
+    private var photoMode = false
+    private var photoReady = false
+    /// Các lần chụp đang chờ iOS xử lý (iOS không giữ giúp).
+    private var shots: [Int64: PhotoShot] = [:]
+    /// Cho biết máy đang cầm dọc hay ngang, kể cả khi khoá xoay màn hình.
+    private var horizon: AVCaptureDevice.RotationCoordinator?
     private var lastFaceMove: [CameraSide: Date] = [:]
     private var frontMirrored = true
     /// Zoom hiển thị mong muốn của camera sau (1 = ống chính 1x).
@@ -209,6 +225,26 @@ final class MultiCamCapture: NSObject {
         }
     }
 
+    /// Đổi giữa quay video (9:16) và chụp ảnh (4:3, ảnh lớn nhất máy cho). Trả về số fps thực tế.
+    func setPhotoMode(_ on: Bool, preferredFPS: Int, completion: @escaping (Int) -> Void) {
+        sessionQueue.async {
+            guard self.isConfigured, on != self.photoMode else {
+                completion(self.activeFPS)
+                return
+            }
+            self.photoMode = on
+            if on, self.horizon == nil, let back = self.backDevice {
+                self.horizon = AVCaptureDevice.RotationCoordinator(device: back, previewLayer: nil)
+            }
+            let wasRunning = self.session.isRunning
+            if wasRunning { self.session.stopRunning() }
+            self.applyBestFormats(preferredFPS: preferredFPS)
+            if wasRunning { self.session.startRunning() }
+            self.applyDeviceState()
+            completion(self.activeFPS)
+        }
+    }
+
     /// Chế độ 1 camera: chuyển sang camera sau / trước. Trả về số fps thực tế.
     func setSingleCamera(_ side: CameraSide, preferredFPS: Int, completion: @escaping (Int) -> Void) {
         sessionQueue.async {
@@ -307,7 +343,7 @@ final class MultiCamCapture: NSObject {
 
     /// Đổi sang cách chạy hợp với vai trò hiện tại. Đang quay thì để yên cho video khỏi khựng.
     private func refreshPlan() {
-        guard isMultiCam, isConfigured else { return }
+        guard isMultiCam, isConfigured, !photoReady else { return }
         if !isRecording, let plan = wantedPlan(), plan != activePlan {
             applyPlan(plan)
             logPlan()
@@ -501,10 +537,12 @@ final class MultiCamCapture: NSObject {
     func setFrontMirrored(_ mirrored: Bool) {
         sessionQueue.async {
             self.frontMirrored = mirrored
-            guard let connection = self.frontOutput.connection(with: .video),
-                  connection.isVideoMirroringSupported else { return }
-            connection.automaticallyAdjustsVideoMirroring = false
-            connection.isVideoMirrored = mirrored
+            let photo = self.photoOutput(for: .front)?.connection(with: .video)
+            for connection in [self.frontOutput.connection(with: .video), photo].compactMap({ $0 })
+            where connection.isVideoMirroringSupported {
+                connection.automaticallyAdjustsVideoMirroring = false
+                connection.isVideoMirrored = mirrored
+            }
         }
     }
 
@@ -574,6 +612,8 @@ final class MultiCamCapture: NSObject {
     // MARK: - Cấu hình phiên
 
     private func configureSession(preferredFPS: Int) throws {
+        // App tự chọn hệ màu: video sRGB, ảnh P3 (màu rộng như app Camera).
+        session.automaticallyConfiguresCaptureDeviceForWideColor = false
         let (front, frontIn) = try makeInput(position: .front)
         frontDevice = front
         frontInput = frontIn
@@ -829,8 +869,11 @@ final class MultiCamCapture: NSObject {
             throw CaptureSetupError.configurationFailed("không nối được camera \(name).")
         }
         session.addConnection(connection)
+        Self.orient(connection, mirrored: mirrored)
+    }
 
-        // Khung hình dọc (portrait) cho cả hai camera.
+    /// Khung hình dọc (portrait) cho cả hai camera.
+    private static func orient(_ connection: AVCaptureConnection, mirrored: Bool) {
         if connection.isVideoRotationAngleSupported(90) {
             connection.videoRotationAngle = 90
         }
@@ -867,6 +910,10 @@ final class MultiCamCapture: NSObject {
     /// `allowFallback` = false: chỉ nhận đúng 1080p với số khung/giây mong muốn.
     @discardableResult
     private func applyBestFormats(preferredFPS: Int, allowFallback: Bool = true) -> Bool {
+        removePhotoOutputs()
+        // Không chụp được ảnh thật thì chạy như quay video, ảnh lấy từ khung đang xem.
+        photoReady = photoMode && applyPhotoFormats()
+        if photoReady { return true }
         var attempts: [(height: Int32, backFPS: Int, frontFPS: Int)] = []
         if preferredFPS > 30 {
             attempts.append((1080, preferredFPS, preferredFPS))
@@ -908,7 +955,10 @@ final class MultiCamCapture: NSObject {
 
     /// Đo mức tải của từng cách chạy với độ phân giải và tốc độ hiện tại. Chỉ gọi khi phiên chưa chạy.
     private func measurePlans() {
-        planCosts = [:]
+        let key = "\(backDevice?.uniqueID ?? "") \(formatHeight) \(backFPS) \(frontFPS)"
+        planCosts = measuredCosts[key] ?? [:]
+        guard planCosts.isEmpty else { return }
+        defer { measuredCosts[key] = planCosts }
         for plan in CapturePlan.toMeasure(highRate: frontFPS > 30, largerHeights: largerHeights) {
             guard applyPlan(plan) else { continue }
             let cost = CapturePlan.Cost(hardware: multiCamCost, pressure: pressureCost)
@@ -988,6 +1038,7 @@ final class MultiCamCapture: NSObject {
             try device.lockForConfiguration()
             // Đặt lại đúng định dạng đang chạy cũng làm hình khựng: chỉ đổi khi khác.
             if device.activeFormat != best { device.activeFormat = best }
+            if device.activeColorSpace != .sRGB, best.supportedColorSpaces.contains(.sRGB) { device.activeColorSpace = .sRGB }
             let duration = CMTime(value: 1, timescale: CMTimeScale(fps))
             device.activeVideoMinFrameDuration = duration
             device.activeVideoMaxFrameDuration = duration
@@ -996,6 +1047,173 @@ final class MultiCamCapture: NSObject {
         } catch {
             return false
         }
+    }
+
+    // MARK: - Chụp ảnh thật (chế độ ẢNH)
+
+    /// Cả hai camera chạy 4:3, 30 hình/giây, loại chụp được ảnh lớn và xử lý kỹ nhất. Nặng quá thì camera trước
+    /// lùi về loại gộp điểm ảnh; vẫn không được thì trả về false.
+    private func applyPhotoFormats() -> Bool {
+        let inputs = isMultiCam ? [backInput, frontInput] : [activeSingleSide == .back ? backInput : frontInput]
+        let cameras = inputs.compactMap { $0 }
+        guard !cameras.isEmpty else { return false }
+        for frontSharp in [true, false] {
+            session.beginConfiguration()
+            if frontIsCapped { frontInput?.videoMinFrameDurationOverride = .invalid }
+            let chosen = cameras.allSatisfy { input in
+                selectPhotoFormat(for: input.device, binned: !frontSharp && input.device === frontDevice)
+            }
+            let attached = chosen && cameras.allSatisfy { addPhotoOutput(for: $0) }
+            session.commitConfiguration()
+            if attached, multiCamCost <= 1 {
+                formatHeight = 1440
+                backFPS = 30
+                frontFPS = 30
+                activeFPS = 30
+                activePlan = nil
+                for input in cameras { prepare(photoOutput(for: Self.side(of: input.device)), for: input.device) }
+                Log.camera.notice("che do anh: hardware=\(self.multiCamCost) pressure=\(self.pressureCost)")
+                return true
+            }
+            Log.camera.notice("che do anh khong chay: chon=\(chosen) gan=\(attached) hardware=\(self.multiCamCost)")
+            removePhotoOutputs()
+        }
+        return false
+    }
+
+    private static func side(of device: AVCaptureDevice) -> CameraSide {
+        device.position == .front ? .front : .back
+    }
+
+    private func photoOutput(for side: CameraSide) -> AVCapturePhotoOutput? {
+        guard !isMultiCam else { return side == .back ? backPhoto : frontPhoto }
+        return side == activeSingleSide ? backPhoto : nil
+    }
+
+    private func removePhotoOutputs() {
+        photoMegapixels = [:]
+        let attached = [backPhoto, frontPhoto].filter { session.outputs.contains($0) }
+        guard !attached.isEmpty else { return }
+        session.beginConfiguration()
+        for output in attached { session.removeOutput(output) }
+        session.commitConfiguration()
+    }
+
+    /// Gắn đầu ra chụp ảnh cho một camera (gọi giữa begin/commitConfiguration).
+    private func addPhotoOutput(for input: AVCaptureDeviceInput) -> Bool {
+        let side = Self.side(of: input.device)
+        guard let output = photoOutput(for: side), session.inputs.contains(input),
+              let port = input.ports(for: .video, sourceDeviceType: input.device.deviceType,
+                                     sourceDevicePosition: input.device.position).first,
+              session.canAddOutput(output) else { return false }
+        session.addOutputWithNoConnections(output)
+        let connection = AVCaptureConnection(inputPorts: [port], output: output)
+        guard session.canAddConnection(connection) else { return false }
+        session.addConnection(connection)
+        Self.orient(connection, mirrored: side == .front && frontMirrored)
+        return true
+    }
+
+    /// Ảnh lớn nhất một định dạng chụp được, tối đa 24 MP như mức mặc định của app Camera.
+    private static func photoSize(of format: AVCaptureDevice.Format) -> CMVideoDimensions? {
+        format.supportedMaxPhotoDimensions
+            .filter { Int($0.width) * Int($0.height) <= 25_000_000 }
+            .max { Int($0.width) * Int($0.height) < Int($1.width) * Int($1.height) }
+    }
+
+    /// Chọn định dạng 4:3 cho chế độ ẢNH, màu rộng P3.
+    private func selectPhotoFormat(for device: AVCaptureDevice, binned: Bool) -> Bool {
+        let types = [kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]
+        let usable = device.formats.filter { format in
+            let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+            return (!isMultiCam || format.isMultiCamSupported)
+                && dims.width * 3 == dims.height * 4 && (1080...1440).contains(dims.height)
+                && types.contains(CMFormatDescriptionGetMediaSubType(format.formatDescription))
+                && format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && 30 <= $0.maxFrameRate }
+        }
+        func score(_ format: AVCaptureDevice.Format) -> Int {
+            let size = Self.photoSize(of: format)
+            var value = size.map { Int($0.width) * Int($0.height) / 100_000 } ?? 0      // 24 MP = 240 điểm
+            if format.isVideoBinned == binned { value += 2000 }
+            if format.isHighestPhotoQualitySupported { value += 1000 }
+            if CMVideoFormatDescriptionGetDimensions(format.formatDescription).height == 1440 { value += 4 }
+            if CMFormatDescriptionGetMediaSubType(format.formatDescription) == types[0] { value += 1 }
+            return value
+        }
+        guard let best = usable.max(by: { score($0) < score($1) }), (try? device.lockForConfiguration()) != nil else { return false }
+        if device.activeFormat != best { device.activeFormat = best }
+        if best.supportedColorSpaces.contains(.P3_D65) { device.activeColorSpace = .P3_D65 }
+        let duration = CMTime(value: 1, timescale: 30)
+        device.activeVideoMinFrameDuration = duration
+        device.activeVideoMaxFrameDuration = duration
+        device.unlockForConfiguration()
+        return true
+    }
+
+    /// Đặt cỡ ảnh và mức xử lý cao nhất (Deep Fusion, Smart HDR). Phải làm trước khi phiên chạy.
+    private func prepare(_ output: AVCapturePhotoOutput?, for device: AVCaptureDevice) {
+        guard let output else { return }
+        output.maxPhotoQualityPrioritization = .quality
+        if let size = Self.photoSize(of: device.activeFormat) {
+            output.maxPhotoDimensions = size
+            photoMegapixels[Self.side(of: device)] = Int((Double(size.width) * Double(size.height) / 1_000_000).rounded())
+        }
+        let video = CMVideoFormatDescriptionGetDimensions(device.activeFormat.formatDescription)
+        let size = output.maxPhotoDimensions
+        Log.camera.notice("chup anh \(Self.side(of: device) == .back ? "sau" : "truoc", privacy: .public): xem \(video.width)x\(video.height) gop=\(device.activeFormat.isVideoBinned), anh \(size.width)x\(size.height) ky=\(device.activeFormat.isHighestPhotoQualitySupported) mau=\(device.activeColorSpace.rawValue) den=\(output.supportedFlashModes.count) tre khong=\(output.isZeroShutterLagEnabled)")
+    }
+
+    /// Chụp các camera cùng một lúc. Trả về nil nếu không chụp được ảnh thật (app lấy khung đang xem thay vào).
+    /// `main`: camera ở khung lớn, đèn flash và tiếng chụp đi theo nó.
+    func capturePhotos(_ sides: [CameraSide], main: CameraSide, flash: AVCaptureDevice.FlashMode,
+                       completion: @escaping (CameraPhotos?) -> Void) {
+        sessionQueue.async {
+            let outputs = sides.compactMap { side -> (side: CameraSide, output: AVCapturePhotoOutput)? in
+                guard let output = self.photoOutput(for: side), let connection = output.connection(with: .video),
+                      connection.isEnabled, connection.isActive else { return nil }
+                return (side, output)
+            }
+            guard self.photoReady, self.session.isRunning, !outputs.isEmpty, outputs.count == sides.count else {
+                Log.camera.notice("khong chup duoc anh that: san sang=\(self.photoReady) dau ra=\(outputs.count)/\(sides.count)")
+                completion(nil)
+                return
+            }
+            var photos = CameraPhotos()
+            photos.frontMirrored = self.frontMirrored
+            // Camera luôn gửi hình như đang cầm dọc (90°): phần chênh là phải xoay thêm.
+            let angle = Int((self.horizon?.videoRotationAngleForHorizonLevelCapture ?? 90).rounded())
+            photos.turn = ((angle - 90) % 360 + 360) % 360
+
+            let result = Locked(photos)
+            let group = DispatchGroup()
+            for (side, output) in outputs {
+                let settings = self.photoSettings(for: output, flash: side == main ? flash : .off, silent: side != main)
+                let id = settings.uniqueID
+                group.enter()
+                let shot = PhotoShot(name: side == .back ? "sau" : "truoc") { [weak self] data in
+                    result.mutate { if side == .back { $0.back = data } else { $0.front = data } }
+                    self?.sessionQueue.async { self?.shots[id] = nil }
+                    group.leave()
+                }
+                self.shots[id] = shot
+                output.capturePhoto(with: settings, delegate: shot)
+            }
+            group.notify(queue: .global(qos: .userInitiated)) { completion(result.get()) }
+        }
+    }
+
+    /// HEIC, ảnh lớn nhất, xử lý kỹ nhất. Đặt giá trị đầu ra không hỗ trợ là app văng, nên cái gì cũng hỏi trước.
+    private func photoSettings(for output: AVCapturePhotoOutput, flash: AVCaptureDevice.FlashMode, silent: Bool) -> AVCapturePhotoSettings {
+        let settings = output.availablePhotoCodecTypes.contains(.hevc)
+            ? AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.hevc])
+            : AVCapturePhotoSettings()
+        settings.photoQualityPrioritization = output.maxPhotoQualityPrioritization
+        settings.maxPhotoDimensions = output.maxPhotoDimensions
+        if flash != .off, !torchOn, output.supportedFlashModes.contains(flash) { settings.flashMode = flash }
+        if #available(iOS 18.0, *), silent, output.isShutterSoundSuppressionSupported {
+            settings.isShutterSoundSuppressionEnabled = true
+        }
+        return settings
     }
 
     // MARK: - Áp lại trạng thái (sau khi đổi định dạng, zoom/đèn/phơi sáng bị đặt lại)
@@ -1042,7 +1260,8 @@ final class MultiCamCapture: NSObject {
         guard let connection = backOutput.connection(with: .video) else { return }
         let supported = connection.isVideoStabilizationSupported
             && backDevice?.activeFormat.isVideoStabilizationModeSupported(.standard) == true
-        guard stabilizationOn else {
+        // Chống rung cắt bớt mép hình: ở chế độ ẢNH phải tắt để khung xem trước khớp với ảnh chụp ra.
+        guard stabilizationOn, !photoReady else {
             if connection.preferredVideoStabilizationMode != .off { connection.preferredVideoStabilizationMode = .off }
             return
         }
@@ -1147,6 +1366,30 @@ final class MultiCamCapture: NSObject {
                 self.onFrameRateChange?(fps)
             }
         }
+    }
+}
+
+/// Nhận ảnh của một camera cho một lần chụp. iOS luôn gọi `didFinishCaptureFor` sau cùng, kể cả khi lỗi.
+private final class PhotoShot: NSObject, AVCapturePhotoCaptureDelegate {
+    private let name: String
+    private let done: (Data?) -> Void
+    private var data: Data?
+
+    init(name: String, done: @escaping (Data?) -> Void) {
+        self.name = name
+        self.done = done
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingPhoto photo: AVCapturePhoto, error: Error?) {
+        guard error == nil else { return }
+        data = photo.fileDataRepresentation()
+    }
+
+    func photoOutput(_ output: AVCapturePhotoOutput, didFinishCaptureFor resolvedSettings: AVCaptureResolvedPhotoSettings,
+                     error: Error?) {
+        let size = resolvedSettings.photoDimensions
+        Log.camera.notice("da chup \(self.name, privacy: .public): \(size.width)x\(size.height) \(self.data?.count ?? 0) byte den=\(resolvedSettings.isFlashEnabled) loi=\(String(describing: error), privacy: .public)")
+        done(data)
     }
 }
 

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UIKit
 
@@ -123,6 +124,7 @@ struct ContentView: View {
     private var previewLayer: some View {
         GeometryReader { proxy in
             let rect = Canvas.displayRect(in: proxy.size)
+            let picture = Canvas.pictureRect(in: proxy.size, shape: shape)
             ZStack(alignment: .topLeading) {
                 CameraPreview(renderer: model.previewRenderer, onHardwareButton: { press in
                     model.hardwareButton(press)
@@ -131,8 +133,8 @@ struct ContentView: View {
                 if model.showGrid {
                     GridLines()
                         .stroke(Color.white.opacity(0.35), lineWidth: 0.5)
-                        .frame(width: rect.width, height: rect.height)
-                        .offset(x: rect.minX, y: rect.minY)
+                        .frame(width: picture.width, height: picture.height)
+                        .offset(x: picture.minX, y: picture.minY)
                         .allowsHitTesting(false)
                 }
 
@@ -145,11 +147,13 @@ struct ContentView: View {
 
                 Color.clear
                     .contentShape(Rectangle())
-                    .gesture(previewGesture(displayRect: rect))
+                    .gesture(previewGesture(displayRect: rect, picture: picture))
                     .simultaneousGesture(pinchGesture)
             }
         }
     }
+
+    private var shape: FrameShape { model.mode == .photo ? .photo : .video }
 
     // MARK: - Thanh trên
 
@@ -165,25 +169,34 @@ struct ContentView: View {
                                  active: model.showFaceBoxes, size: 36) {
                     model.showFaceBoxes.toggle()
                 }
-                Button {
-                    model.toggleFrameRate()
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(model.resolutionLabel)
-                            .font(.system(size: 12, weight: .bold))
-                        Text("·")
-                        Text("\(model.fps)")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(model.fps >= 60 ? Color.yellow : Color.white)
-                        Text("FPS")
-                            .font(.system(size: 9, weight: .semibold))
+                if model.mode == .photo {
+                    Text(model.photoText)
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Capsule().fill(Color.black.opacity(0.4)))
+                } else {
+                    Button {
+                        model.toggleFrameRate()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(model.resolutionLabel)
+                                .font(.system(size: 12, weight: .bold))
+                            Text("·")
+                            Text("\(model.fps)")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(model.fps >= 60 ? Color.yellow : Color.white)
+                            Text("FPS")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundStyle(Color.white)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Capsule().fill(Color.black.opacity(0.4)))
                     }
-                    .foregroundStyle(Color.white)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                    .background(Capsule().fill(Color.black.opacity(0.4)))
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
                 if model.showFaceBoxes && model.faceCount > 0 {
                     Label("\(model.faceCount)", systemImage: "person.fill")
                         .font(.system(size: 12, weight: .bold))
@@ -212,12 +225,23 @@ struct ContentView: View {
 
             if !model.isRecording {
                 HStack(spacing: 0) {
-                    Button {
-                        model.torchOn.toggle()
-                    } label: {
-                        Image(systemName: model.torchOn ? "bolt.fill" : "bolt.slash.fill")
-                            .foregroundStyle(model.torchOn ? Color.yellow : Color.white)
-                            .frame(width: 40, height: 34)
+                    if model.mode == .photo {
+                        Button {
+                            model.cyclePhotoFlash()
+                        } label: {
+                            Image(systemName: flashIcon)
+                                .foregroundStyle(model.photoFlash == .on ? Color.yellow : Color.white)
+                                .frame(width: 40, height: 34)
+                        }
+                        .accessibilityLabel("Đèn flash")
+                    } else {
+                        Button {
+                            model.torchOn.toggle()
+                        } label: {
+                            Image(systemName: model.torchOn ? "bolt.fill" : "bolt.slash.fill")
+                                .foregroundStyle(model.torchOn ? Color.yellow : Color.white)
+                                .frame(width: 40, height: 34)
+                        }
                     }
                     Button {
                         // Đang mở bảng nào cũng đóng lại; chưa mở thì mở bảng điều khiển.
@@ -237,6 +261,14 @@ struct ContentView: View {
         .frame(height: 44)
         .padding(.horizontal, 16)
         .padding(.top, 4)
+    }
+
+    private var flashIcon: String {
+        switch model.photoFlash {
+        case .auto: return "bolt.badge.automatic.fill"
+        case .on: return "bolt.fill"
+        default: return "bolt.slash.fill"
+        }
     }
 
     // MARK: - Hàng zoom + nút quay
@@ -328,15 +360,15 @@ struct ContentView: View {
     /// - kéo ô nhỏ: di chuyển; chạm ô nhỏ: đổi camera chính,
     /// - chạm chỗ khác: lấy nét + đo sáng tại điểm đó,
     /// - đang mở bảng: chạm khung hình để đóng bảng.
-    private func previewGesture(displayRect rect: CGRect) -> some Gesture {
+    private func previewGesture(displayRect rect: CGRect, picture: CGRect) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 guard panel == nil, model.dualCapture, model.layout == .pip,
                       rect.width > 0, rect.height > 0 else { return }
                 if pipDragStart == nil {
                     let start = normalized(value.startLocation, in: rect)
-                    guard Canvas.pipRectNormalized(center: model.pipCenter).contains(start) else { return }
-                    pipDragStart = Canvas.clampedCenter(model.pipCenter)
+                    guard Canvas.pipRectNormalized(center: model.pipCenter, shape: shape).contains(start) else { return }
+                    pipDragStart = Canvas.clampedCenter(model.pipCenter, shape: shape)
                 }
                 guard let origin = pipDragStart else { return }
                 if hypot(value.translation.width, value.translation.height) > 8 {
@@ -346,7 +378,7 @@ struct ContentView: View {
                 model.pipCenter = Canvas.clampedCenter(CGPoint(
                     x: origin.x + value.translation.width / rect.width,
                     y: origin.y + value.translation.height / rect.height
-                ))
+                ), shape: shape)
             }
             .onEnded { value in
                 defer {
@@ -362,7 +394,7 @@ struct ContentView: View {
                     if !pipDragMoved { model.swapCameras() }
                     return
                 }
-                guard isTap, rect.contains(value.location) else { return }
+                guard isTap, picture.contains(value.location) else { return }
                 model.focus(atCanvasPoint: normalized(value.location, in: rect))
                 focusPoint = value.location
                 focusID += 1
@@ -489,7 +521,7 @@ struct ControlsPanel: View {
                     model.stabilization.toggle()
                 }
                 PanelButton(icon: "speedometer", title: "\(model.fps) FPS", active: model.fps >= 60,
-                            enabled: !model.isRecording) {
+                            enabled: !model.isRecording && model.mode == .video) {
                     model.toggleFrameRate()
                 }
                 PanelButton(icon: "faceid",

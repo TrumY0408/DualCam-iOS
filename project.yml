@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "1.9"
-    CURRENT_PROJECT_VERSION: "16"
+    MARKETING_VERSION: "2.0"
+    CURRENT_PROJECT_VERSION: "17"
 targets:
   DualCam:
     type: application

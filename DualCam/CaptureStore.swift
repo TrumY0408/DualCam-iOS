@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import ImageIO
 import UIKit
 
 /// Một ảnh / video DualCam đã chụp, có bản sao trong app để xem lại, cắt, chia sẻ, xoá.
@@ -66,7 +67,7 @@ final class CaptureStore: ObservableObject {
     @discardableResult
     func addPhoto(data: Data, assetID: String?) -> CaptureItem? {
         let id = UUID()
-        let name = id.uuidString + ".jpg"
+        let name = id.uuidString + (Self.isHEIF(data) ? ".heic" : ".jpg")
         do {
             try data.write(to: folder.appendingPathComponent(name), options: .atomic)
         } catch {
@@ -75,6 +76,11 @@ final class CaptureStore: ObservableObject {
         let item = CaptureItem(id: id, kind: .photo, fileName: name, assetID: assetID, date: Date(), label: nil)
         insert(item)
         return item
+    }
+
+    /// File HEIC có chữ "ftyp" ở byte thứ 5 đến 8; JPEG thì không.
+    private static func isHEIF(_ data: Data) -> Bool {
+        data.count > 12 && data.dropFirst(4).prefix(4).elementsEqual("ftyp".utf8)
     }
 
     /// Chuyển file video tạm vào thư mục của app.
@@ -144,13 +150,12 @@ final class CaptureStore: ObservableObject {
         return await Self.thumbnail(for: item, url: url(for: item))
     }
 
-    /// `width`: bề ngang ảnh thu nhỏ (điểm ảnh), khung dọc 9:16.
+    /// `width`: bề ngang ảnh thu nhỏ (điểm ảnh), vừa phủ kín khung dọc 9:16.
     static func thumbnail(for item: CaptureItem, url: URL, width: CGFloat = 135) async -> UIImage? {
         let size = CGSize(width: width, height: (width * 16 / 9).rounded())
         switch item.kind {
         case .photo:
-            guard let image = UIImage(contentsOfFile: url.path) else { return nil }
-            return await image.byPreparingThumbnail(ofSize: size) ?? image
+            return await Task.detached { Self.photoThumbnail(url, covering: size) }.value
         case .video:
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
             generator.appliesPreferredTrackTransform = true
@@ -158,6 +163,21 @@ final class CaptureStore: ObservableObject {
             guard let result = try? await generator.image(at: .zero) else { return nil }
             return UIImage(cgImage: result.image)
         }
+    }
+
+    /// Đọc thẳng bản nhỏ từ file, không mở cả ảnh hàng chục triệu điểm ảnh vào bộ nhớ.
+    nonisolated private static func photoThumbnail(_ url: URL, covering size: CGSize) -> UIImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? CGFloat,
+              let height = info[kCGImagePropertyPixelHeight] as? CGFloat, width > 0, height > 0 else { return nil }
+        let scale = min(1, max(size.width / width, size.height / height))
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: Int((max(width, height) * scale).rounded(.up))
+        ]
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary).map { UIImage(cgImage: $0) }
     }
 
     /// Độ dài video (giây), nil nếu không đọc được.

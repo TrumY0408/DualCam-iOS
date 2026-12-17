@@ -284,6 +284,142 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    // MARK: - Chế độ ẢNH 4:3
+
+    func testPhotoFrameIsFourByThree() async throws {
+        let area = FrameShape.photo.rect
+        XCTAssertEqual(area.width * 4, area.height * 3)
+        for center in [CGPoint.zero, Canvas.defaultPipCenter, CGPoint(x: 1, y: 1)] {
+            XCTAssertTrue(area.contains(Canvas.pipRectTopLeft(center: center, shape: .photo)), "o nho ra ngoai hinh")
+        }
+        var settings = RenderSettings()
+        settings.shape = .photo
+        settings.dualCapture = false
+        XCTAssertNil(Canvas.cameraPoint(at: CGPoint(x: 0.5, y: 0.05), settings: settings), "cham vao vung den")
+        let corner = try XCTUnwrap(Canvas.cameraPoint(at: CGPoint(x: 0.25, y: 0.125), settings: settings))
+        XCTAssertEqual(corner.point.x, 0.25, accuracy: 0.001)
+        XCTAssertEqual(corner.point.y, 0, accuracy: 0.001)
+
+        // Không chụp được ảnh thật thì lấy khung đang xem: vẫn 4:3, không dính phần đen.
+        settings.dualCapture = true
+        let image = try XCTUnwrap(UIImage(data: try await takePhoto(settings: settings))?.cgImage)
+        XCTAssertEqual([image.width, image.height], [1080, 1440])
+        assertColor(image, at: CGPoint(x: 200, y: 4), is: .red, "mep tren")
+        assertColor(image, at: CGPoint(x: 200, y: 1435), is: .blue, "mep duoi")
+    }
+
+    /// Ảnh ghép to bằng đúng ảnh của camera chính, đúng màu, đúng chỗ, giữ thông tin chụp.
+    @MainActor
+    func testPhotoKeepsFullSizeOfMainCamera() async throws {
+        var photos = CameraPhotos(back: try makePhoto(width: 1584, height: 2112, top: .red, bottom: .blue),
+                                  front: try makePhoto(width: 1512, height: 2016, top: .green, bottom: .green))
+        var settings = RenderSettings()
+        settings.shape = .photo
+        let data = try await compose(photos, settings)
+        let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
+        XCTAssertEqual([image.width, image.height], [1584, 2112])
+        let k = 1584.0 / 1080, pip = Canvas.pipRectTopLeft(center: settings.pipCenter, shape: .photo)
+        assertColor(image, at: CGPoint(x: 300, y: 3), is: .red, "mep tren")
+        assertColor(image, at: CGPoint(x: 300, y: 2108), is: .blue, "mep duoi")
+        assertColor(image, at: CGPoint(x: pip.midX * k, y: (pip.midY - 240) * k), is: .green, "o nho")
+        assertColor(image, at: CGPoint(x: pip.minX * k - 4, y: (pip.midY - 240) * k), is: .red, "sat o nho")
+
+        let source = try XCTUnwrap(CGImageSourceCreateWithData(data as CFData, nil))
+        let info = try XCTUnwrap(CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any])
+        print("anh ghep: \(CGImageSourceGetType(source) as String? ?? "?") \(info[kCGImagePropertyProfileName] ?? "?") \(data.count) byte")
+        XCTAssertEqual(info[kCGImagePropertyProfileName] as? String, "Display P3")
+        let exif = info[kCGImagePropertyExifDictionary] as? [CFString: Any]
+        XCTAssertEqual(exif?[kCGImagePropertyExifISOSpeedRatings] as? [Int], [125])
+        XCTAssertEqual((info[kCGImagePropertyTIFFDictionary] as? [CFString: Any])?[kCGImagePropertyTIFFModel] as? String, "iPhone thu")
+
+        // Lưu được vào app và đọc lại được ảnh nhỏ.
+        let store = CaptureStore()
+        let item = try XCTUnwrap(store.addPhoto(data: data, assetID: "thu"))
+        defer { store.remove([item]) }
+        let thumbnail = await CaptureStore.thumbnail(for: item, url: store.url(for: item))
+        XCTAssertEqual(thumbnail?.size.height ?? 0, 240, accuracy: 2)
+
+        // Cầm máy ngang: ảnh xoay cho đứng thẳng, phía trên cũ nằm bên phải.
+        photos.turn = 90
+        let wide = try XCTUnwrap(UIImage(data: try await compose(photos, settings))?.cgImage)
+        XCTAssertEqual([wide.width, wide.height], [2112, 1584])
+        assertColor(wide, at: CGPoint(x: 2108, y: 300), is: .red, "cam ngang, ben phai")
+        assertColor(wide, at: CGPoint(x: 3, y: 300), is: .blue, "cam ngang, ben trai")
+        photos.turn = 270
+        let other = try XCTUnwrap(UIImage(data: try await compose(photos, settings))?.cgImage)
+        assertColor(other, at: CGPoint(x: 3, y: 300), is: .red, "cam ngang chieu kia, ben trai")
+
+        // Chia đôi: mỗi camera một nửa.
+        photos.turn = 0
+        settings.layout = .split
+        let split = try XCTUnwrap(UIImage(data: try await compose(photos, settings))?.cgImage)
+        assertColor(split, at: CGPoint(x: 300, y: 100), is: .red, "chia doi, nua tren")
+        assertColor(split, at: CGPoint(x: 300, y: 950), is: .blue, "chia doi, nua tren")
+        assertColor(split, at: CGPoint(x: 300, y: 1600), is: .green, "chia doi, nua duoi")
+
+        // Camera trước làm khung lớn.
+        settings.layout = .pip
+        settings.backIsMain = false
+        let front = try XCTUnwrap(UIImage(data: try await compose(photos, settings))?.cgImage)
+        XCTAssertEqual([front.width, front.height], [1512, 2016])
+        assertColor(front, at: CGPoint(x: 300, y: 1000), is: .green, "camera truoc lam khung lon")
+
+        // Thiếu ảnh của một camera thì báo hỏng để app lấy khung đang xem.
+        photos.front = nil
+        let missing: Data? = await withCheckedContinuation { continuation in
+            PhotoComposer().compose(photos, settings: settings) { continuation.resume(returning: $0) }
+        }
+        XCTAssertNil(missing)
+    }
+
+    /// Ảnh camera có phần sáng HDR thì ảnh ghép cũng phải còn.
+    func testPhotoKeepsHDR() async throws {
+        guard #available(iOS 18.0, *) else { throw XCTSkip("Can iOS 18") }
+        let size = CGRect(x: 0, y: 0, width: 600, height: 800)
+        let linear = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearSRGB))
+        let gray = CIImage(color: CIColor(red: 0.2, green: 0.2, blue: 0.2)).cropped(to: size)
+        let half = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let white = CIImage(color: .white).cropped(to: half).composited(over: gray)
+        let glow = CIImage(color: try XCTUnwrap(CIColor(red: 4, green: 4, blue: 4, colorSpace: linear)))
+            .cropped(to: half).composited(over: gray)
+        let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
+        let made = CIContext().heifRepresentation(of: white, format: .RGBA8, colorSpace: space, options: [.hdrImage: glow])
+        guard let original = made else { throw XCTSkip("May gia lap khong ghi duoc HEIC co HDR") }
+        func headroom(_ data: Data) -> Float { CIImage(data: data, options: [.expandToHDR: true])?.contentHeadroom ?? 0 }
+        print("HDR goc: \(headroom(original))")
+        try XCTSkipUnless(headroom(original) > 1.05, "May gia lap khong doc duoc HDR")
+
+        var settings = RenderSettings()
+        settings.shape = .photo
+        settings.dualCapture = false
+        let result = headroom(try await compose(CameraPhotos(back: original), settings))
+        print("HDR anh ghep: \(result)")
+        XCTAssertGreaterThan(result, 1.5)
+    }
+
+    private func compose(_ photos: CameraPhotos, _ settings: RenderSettings) async throws -> Data {
+        let composer = PhotoComposer()
+        let data: Data? = await withCheckedContinuation { continuation in
+            composer.compose(photos, settings: settings) { continuation.resume(returning: $0) }
+        }
+        return try XCTUnwrap(data)
+    }
+
+    /// Ảnh giả như camera chụp ra: hai màu trên dưới, kèm thông tin chụp.
+    private func makePhoto(width: Int, height: Int, top: CIColor, bottom: CIColor) throws -> Data {
+        let size = CGRect(x: 0, y: 0, width: width, height: height)
+        let info: [String: Any] = [
+            kCGImagePropertyExifDictionary as String: [kCGImagePropertyExifISOSpeedRatings as String: [125]],
+            kCGImagePropertyTIFFDictionary as String: [kCGImagePropertyTIFFModel as String: "iPhone thu"]
+        ]
+        let image = CIImage(color: top).cropped(to: size)
+            .composited(over: CIImage(color: .black).cropped(to: size))
+        let picture = CIImage(color: bottom).cropped(to: CGRect(x: 0, y: 0, width: width, height: height / 2))
+            .composited(over: image)
+            .settingProperties(info)
+        return try XCTUnwrap(CIContext().jpegRepresentation(of: picture, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!))
+    }
+
     /// Ảnh và video vừa tạo phải vào được ứng dụng Ảnh thật của máy giả lập.
     func testSavesToPhotosApp() async throws {
         try XCTSkipUnless(PhotoLibrary.canAdd, "may gia lap chua duoc cap quyen Anh")
@@ -465,8 +601,9 @@ final class PipelineTests: XCTestCase {
         }
     }
 
-    private func takePhoto() async throws -> Data {
+    private func takePhoto(settings: RenderSettings = RenderSettings()) async throws -> Data {
         let processor = makeProcessor()
+        processor.settings.set(settings)
         let back = try makeCameraBuffer(top: .red, bottom: .blue)
         let front = try makeCameraBuffer(top: .green, bottom: .green)
         let time = CMTime(value: 30_000, timescale: 30)

@@ -16,9 +16,14 @@ final class CameraModel: ObservableObject {
     @Published var mode: CaptureMode = .video {
         didSet {
             if zoom > maxZoom { setZoom(maxZoom) }
+            if mode != oldValue { switchMode() }
             syncCameraButton()
         }
     }
+    /// Cỡ ảnh của từng camera ở chế độ ẢNH (triệu điểm ảnh); rỗng khi ảnh lấy từ khung đang xem.
+    @Published private(set) var photoMegapixels: [CameraSide: Int] = [:]
+    /// Đèn flash khi chụp ảnh. Tự động như app Camera.
+    @Published var photoFlash: AVCaptureDevice.FlashMode = .auto
     @Published private(set) var isRecording = false
     @Published private(set) var isPaused = false
     @Published private(set) var recordingSeconds = 0
@@ -107,7 +112,11 @@ final class CameraModel: ObservableObject {
     let store = CaptureStore()
     private let capture: MultiCamCapture
     private let processor: FrameProcessor
+    private let composer = PhotoComposer()
     private var isConfigured = false
+    /// Camera đang đổi giữa VIDEO và ẢNH; bấm quay lúc này thì chờ đổi xong mới quay.
+    private var isSwitchingMode = false
+    private var recordWhenReady = false
     /// Số khung/giây người dùng chọn (mặc định Full HD 60 fps).
     private var preferredFPS = 60
     private var recordedBeforePause: TimeInterval = 0
@@ -120,10 +129,10 @@ final class CameraModel: ObservableObject {
     private var cameraButton: AnyObject?
     /// Mức sáng vừa được chỉnh bằng nút: iOS đã đặt vào camera rồi, không đặt lại.
     private var biasFromButton = false
-    /// Đang nhấn nút cứng, và lúc bắt đầu quay vì giữ nút.
+    /// Đang nhấn nút cứng, và đang quay vì giữ nút.
     private var isPressingButton = false
     private var holdTask: Task<Void, Never>?
-    private var holdStart: Date?
+    private var isHolding = false
     private var isRetryingSaves = false
     /// Số ảnh/video đang chép vào Thư viện (để không lưu lại trùng).
     private var activeSaves = 0
@@ -215,6 +224,10 @@ final class CameraModel: ObservableObject {
     var faceCount: Int { backFaceCount + frontFaceCount }
     var beautyEnabled: Bool { beautyFront.isActive || beautyBack.isActive }
     var resolutionText: String { "\(resolutionLabel) · \(fps) FPS" }
+    /// Cỡ ảnh sẽ lưu ở chế độ ẢNH: bằng ảnh của camera chính.
+    var photoText: String {
+        photoMegapixels[backIsMain ? .back : .front].map { "4:3 · \($0) MP" } ?? "4:3 · HD"
+    }
     /// Lưu riêng chỉ có ý nghĩa khi đang quay kép.
     var canSaveSeparate: Bool { supportsDualCapture && dualCapture }
 
@@ -261,6 +274,7 @@ final class CameraModel: ObservableObject {
                     cameraButton = button
                     capture.setButtonControls(button.controls)
                 }
+                if mode == .photo { switchMode() }
                 if achieved < preferred {
                     showToast("Quay kép trên máy này tối đa \(achieved) FPS")
                 }
@@ -343,7 +357,7 @@ final class CameraModel: ObservableObject {
             holdTask = Task { @MainActor in
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard !Task.isCancelled, self.mode == .photo, !self.isRecording else { return }
-                self.holdStart = Date()
+                self.isHolding = true
                 self.mode = .video
                 self.startRecording()
             }
@@ -353,23 +367,57 @@ final class CameraModel: ObservableObject {
             isPressingButton = false
             holdTask?.cancel()
             holdTask = nil
-            if let start = holdStart {
-                holdStart = nil
-                finishHold(since: start)
+            if isHolding {
+                isHolding = false
+                finishHold()
             } else if press == .ended {
                 shutter()
             }
         }
     }
 
-    private func finishHold(since start: Date) {
+    private func finishHold() {
         Task { @MainActor in
+            // Thả khi camera còn đang đổi sang VIDEO: đợi quay được đã (lâu nhất 3 giây).
+            for _ in 0..<60 where self.recordWhenReady { try? await Task.sleep(nanoseconds: 50_000_000) }
             // Thả quá sớm thì quay thêm chút cho video không bị rỗng.
-            let left = 0.8 - Date().timeIntervalSince(start)
+            let left = 0.8 - Date().timeIntervalSince(self.segmentStart ?? .distantPast)
             if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
             self.stopRecording()
             self.mode = .photo
         }
+    }
+
+    /// Đổi camera giữa quay video (9:16) và chụp ảnh (4:3).
+    private func switchMode() {
+        pushSettings()
+        guard isConfigured else { return }
+        isSwitchingMode = true
+        let photo = mode == .photo
+        capture.setPhotoMode(photo, preferredFPS: preferredFPS) { [weak self] achieved in
+            Task { @MainActor in
+                // Người dùng đã đổi lần nữa: chờ lần sau cùng.
+                guard let self, (self.mode == .photo) == photo else { return }
+                self.isSwitchingMode = false
+                self.fps = achieved
+                self.resolutionLabel = self.capture.resolutionLabel
+                self.photoMegapixels = self.capture.photoMegapixels
+                if self.recordWhenReady {
+                    self.recordWhenReady = false
+                    self.startRecording()
+                }
+            }
+        }
+    }
+
+    /// Đèn flash: tự động → bật → tắt.
+    func cyclePhotoFlash() {
+        switch photoFlash {
+        case .auto: photoFlash = .on
+        case .on: photoFlash = .off
+        default: photoFlash = .auto
+        }
+        showToast(photoFlash == .auto ? "Đèn flash tự động" : photoFlash == .on ? "Luôn bật đèn flash" : "Tắt đèn flash")
     }
 
     private func startCountdown(seconds: Int) {
@@ -410,7 +458,7 @@ final class CameraModel: ObservableObject {
 
     /// Đổi Full HD 30 ↔ 60 fps (không đổi được khi đang quay).
     func toggleFrameRate() {
-        guard isConfigured, !isRecording else { return }
+        guard isConfigured, !isRecording, mode == .video else { return }
         let requested = preferredFPS == 60 ? 30 : 60
         preferredFPS = requested
         capture.setFrameRate(requested) { [weak self] achieved in
@@ -552,7 +600,7 @@ final class CameraModel: ObservableObject {
             self.flash = false
         }
         let background = BackgroundTime("photo")
-        processor.capturePhoto { data in
+        let save: (Data?) -> Void = { data in
             Task { @MainActor in
                 defer { background.end() }
                 guard let data else {
@@ -567,6 +615,25 @@ final class CameraModel: ObservableObject {
                 let result = await self.copyToLibrary(item)
                 if let image = await self.store.latestThumbnail() { self.thumbnail = image }
                 self.report([result], savedMessage: "Đã lưu ảnh vào Thư viện")
+            }
+        }
+        // Đang quay, hoặc ở chế độ VIDEO: lấy luôn khung đang xem, video không bị khựng.
+        let processor = self.processor
+        guard mode == .photo, !isRecording else {
+            processor.capturePhoto(completion: save)
+            return
+        }
+        // Chế độ ẢNH: chụp ảnh thật từ các camera đang hiện rồi ghép lại. Hỏng ở bước nào thì lấy khung đang xem.
+        let main: CameraSide = backIsMain ? .back : .front
+        let settings = processor.settings.get()
+        let composer = self.composer
+        capture.capturePhotos(dualCapture ? [main, backIsMain ? .front : .back] : [main], main: main, flash: photoFlash) { photos in
+            guard let photos else {
+                processor.capturePhoto(completion: save)
+                return
+            }
+            composer.compose(photos, settings: settings) { data in
+                if let data { save(data) } else { processor.capturePhoto(completion: save) }
             }
         }
     }
@@ -623,6 +690,10 @@ final class CameraModel: ObservableObject {
 
     private func startRecording() {
         guard status == .running, !isRecording else { return }
+        if isSwitchingMode {
+            recordWhenReady = true
+            return
+        }
         isRecording = true
         capture.setRecording(true)
         isPaused = false
@@ -666,6 +737,7 @@ final class CameraModel: ObservableObject {
     }
 
     private func stopRecording() {
+        recordWhenReady = false
         guard isRecording else { return }
         resetRecordingState()
         // Chuyển sang app khác ngay sau khi dừng quay vẫn lưu cho xong.
@@ -762,7 +834,7 @@ final class CameraModel: ObservableObject {
 
     private func runSelfTest() async {
         let saved = (separate: saveSeparateFiles, stabilized: stabilization, dual: dualCapture,
-                     layout: layout, backIsMain: backIsMain)
+                     layout: layout, backIsMain: backIsMain, mode: mode)
         let steps = SelfTestStep.all
         var left = steps.reduce(0) { $0 + $1.seconds }
         // Phủ màn hình đo lên trước khi đổi cài đặt, để không bấm nhầm nút nào.
@@ -770,6 +842,7 @@ final class CameraModel: ObservableObject {
         dualCapture = true
         layout = .pip
         backIsMain = true
+        mode = .video
 
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
         Log.perf.notice("TUDO bat dau, ban \(version, privacy: .public)")
@@ -808,6 +881,7 @@ final class CameraModel: ObservableObject {
         dualCapture = saved.dual
         layout = saved.layout
         backIsMain = saved.backIsMain
+        mode = saved.mode
         toastTask?.cancel()
         toast = nil
         selfTestTask = nil
@@ -891,7 +965,8 @@ final class CameraModel: ObservableObject {
             pipCenter: pipCenter,
             showFaceBoxes: showFaceBoxes,
             dualCapture: dualCapture,
-            faceFocus: faceFocus
+            faceFocus: faceFocus,
+            shape: mode == .photo ? .photo : .video
         ))
     }
 }

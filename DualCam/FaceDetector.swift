@@ -98,14 +98,26 @@ final class FaceDetector {
 
     private func detect(in pixelBuffer: CVPixelBuffer) {
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
+        guard let found = run(handler, landmarks: wantsLandmarks.get()) else { return }
+        latest.set(tracker.update(with: found))
+    }
+
+    /// Tìm mặt trong một ảnh đứng riêng (ảnh vừa chụp), không bám theo khung trước.
+    static func faces(in image: CGImage) -> [DetectedFace] {
+        let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
+        return FaceDetector(label: "photo").run(handler, landmarks: true) ?? []
+    }
+
+    /// nil khi Vision báo lỗi.
+    private func run(_ handler: VNImageRequestHandler, landmarks: Bool) -> [DetectedFace]? {
         do {
             try handler.perform([rectanglesRequest])
         } catch {
-            return
+            return nil
         }
         var observations = (rectanglesRequest.results ?? []).filter { $0.confidence >= minimumConfidence }
 
-        if wantsLandmarks.get(), !observations.isEmpty {
+        if landmarks, !observations.isEmpty {
             landmarksRequest.inputFaceObservations = observations
             if (try? handler.perform([landmarksRequest])) != nil,
                let withLandmarks = landmarksRequest.results,
@@ -113,9 +125,7 @@ final class FaceDetector {
                 observations = withLandmarks
             }
         }
-
-        let tracked = tracker.update(with: observations.map(DetectedFace.init(observation:)))
-        latest.set(tracked)
+        return observations.map(DetectedFace.init(observation:))
     }
 }
 

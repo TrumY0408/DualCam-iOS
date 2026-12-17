@@ -219,6 +219,11 @@ final class FrameProcessor {
             freeSlot()
             return
         }
+        // Chế độ ẢNH: camera gửi màu rộng P3, phải ghi đúng tên thì màn hình mới hiện đúng màu.
+        if s.shape == .photo, let source = backBuffer ?? frontBuffer,
+           let primaries = CVBufferCopyAttachment(source, kCVImageBufferColorPrimariesKey, nil) {
+            CVBufferSetAttachment(frame, kCVImageBufferColorPrimariesKey, primaries, .shouldPropagate)
+        }
         let prepared = CFAbsoluteTimeGetCurrent()
         let photo = photoRequest
         photoRequest = nil
@@ -237,7 +242,7 @@ final class FrameProcessor {
             self.stats.rendered(prepare: prepared - started,
                                 total: CFAbsoluteTimeGetCurrent() - started,
                                 recording: self.recorder != nil)
-            if let photo { self.encodePhoto(frame, completion: photo) }
+            if let photo { self.encodePhoto(frame, shape: s.shape, completion: photo) }
         }
 
         // Khung khuôn mặt: chỉ báo giao diện khi có thay đổi.
@@ -296,14 +301,18 @@ final class FrameProcessor {
         return try? ciContext.startTask(toRender: image.cropped(to: canvasRect), to: destination)
     }
 
-    private func encodePhoto(_ frame: CVPixelBuffer, completion: @escaping (Data?) -> Void) {
+    /// Lưu thẳng khung đang xem thành ảnh: dùng khi chụp trong lúc quay, hoặc khi camera không chụp được ảnh thật.
+    private func encodePhoto(_ frame: CVPixelBuffer, shape: FrameShape, completion: @escaping (Data?) -> Void) {
         let context = ciContext
-        let space = colorSpace
+        let wide = CVBufferCopyAttachment(frame, kCVImageBufferColorPrimariesKey, nil)
+            .map { CFEqual($0, kCVImageBufferColorPrimaries_P3_D65) } ?? false
+        let space = wide ? CGColorSpace(name: CGColorSpace.displayP3)! : colorSpace
         DispatchQueue.global(qos: .userInitiated).async {
             let options: [CIImageRepresentationOption: Any] = [
                 CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.95
             ]
-            completion(context.jpegRepresentation(of: CIImage(cvPixelBuffer: frame), colorSpace: space, options: options))
+            let picture = CIImage(cvPixelBuffer: frame).cropped(to: shape.rect)
+            completion(context.jpegRepresentation(of: picture, colorSpace: space, options: options))
         }
     }
 
@@ -318,7 +327,7 @@ final class FrameProcessor {
     }
 
     /// `best`: lấy đủ mọi điểm ảnh gốc khi thu nhỏ (cho khung lớn); ô nhỏ thì cách nhanh là đủ.
-    private static func shrink(_ image: CIImage, by scale: CGFloat, best: Bool) -> CIImage {
+    static func shrink(_ image: CIImage, by scale: CGFloat, best: Bool) -> CIImage {
         let e = image.extent
         return image
             .transformed(by: CGAffineTransform(scaleX: scale, y: scale), highQualityDownsample: best)
@@ -435,7 +444,7 @@ final class FrameProcessor {
 
     // MARK: - Chụp ảnh / quay video (gọi từ giao diện)
 
-    /// Chụp khung ghép kế tiếp, trả về dữ liệu JPEG.
+    /// Chụp khung ghép kế tiếp của luồng video, trả về dữ liệu JPEG. Ảnh đủ điểm ảnh: xem `PhotoComposer`.
     func capturePhoto(completion: @escaping (Data?) -> Void) {
         renderQueue.async {
             self.photoRequest = completion
