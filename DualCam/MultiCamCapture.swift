@@ -291,7 +291,8 @@ final class MultiCamCapture: NSObject {
     private func enterRear() -> Bool {
         guard let backInput, rearErrors < 3 else { return false }
         if rear == nil {
-            rearPreview.videoSettings = backOutput.videoSettings
+            // Chỉ đặt kiểu màu; cỡ khung để iOS tự chọn vừa màn hình (4:3, khác khung video).
+            rearPreview.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
             rearPreview.alwaysDiscardsLateVideoFrames = true
             rearPreview.setSampleBufferDelegate(self, queue: dataQueue)
             let info = AVCaptureDevice.default(.builtInTripleCamera, for: .video, position: .back).map(Self.lensInfo(for:))
