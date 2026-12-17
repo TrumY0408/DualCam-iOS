@@ -302,7 +302,8 @@ final class PipelineTests: XCTestCase {
 
         // Không chụp được ảnh thật thì lấy khung đang xem: vẫn 4:3, không dính phần đen.
         settings.dualCapture = true
-        let image = try XCTUnwrap(UIImage(data: try await takePhoto(settings: settings))?.cgImage)
+        let data = try await takePhoto(settings: settings)
+        let image = try XCTUnwrap(UIImage(data: data)?.cgImage)
         XCTAssertEqual([image.width, image.height], [1080, 1440])
         assertColor(image, at: CGPoint(x: 200, y: 4), is: .red, "mep tren")
         assertColor(image, at: CGPoint(x: 200, y: 1435), is: .blue, "mep duoi")
@@ -341,18 +342,18 @@ final class PipelineTests: XCTestCase {
 
         // Cầm máy ngang: ảnh xoay cho đứng thẳng, phía trên cũ nằm bên phải.
         photos.turn = 90
-        let wide = try XCTUnwrap(UIImage(data: try await compose(photos, settings))?.cgImage)
+        let wide = try await picture(photos, settings)
         XCTAssertEqual([wide.width, wide.height], [2112, 1584])
         assertColor(wide, at: CGPoint(x: 2108, y: 300), is: .red, "cam ngang, ben phai")
         assertColor(wide, at: CGPoint(x: 3, y: 300), is: .blue, "cam ngang, ben trai")
         photos.turn = 270
-        let other = try XCTUnwrap(UIImage(data: try await compose(photos, settings))?.cgImage)
+        let other = try await picture(photos, settings)
         assertColor(other, at: CGPoint(x: 3, y: 300), is: .red, "cam ngang chieu kia, ben trai")
 
         // Chia đôi: mỗi camera một nửa.
         photos.turn = 0
         settings.layout = .split
-        let split = try XCTUnwrap(UIImage(data: try await compose(photos, settings))?.cgImage)
+        let split = try await picture(photos, settings)
         assertColor(split, at: CGPoint(x: 300, y: 100), is: .red, "chia doi, nua tren")
         assertColor(split, at: CGPoint(x: 300, y: 950), is: .blue, "chia doi, nua tren")
         assertColor(split, at: CGPoint(x: 300, y: 1600), is: .green, "chia doi, nua duoi")
@@ -360,7 +361,7 @@ final class PipelineTests: XCTestCase {
         // Camera trước làm khung lớn.
         settings.layout = .pip
         settings.backIsMain = false
-        let front = try XCTUnwrap(UIImage(data: try await compose(photos, settings))?.cgImage)
+        let front = try await picture(photos, settings)
         XCTAssertEqual([front.width, front.height], [1512, 2016])
         assertColor(front, at: CGPoint(x: 300, y: 1000), is: .green, "camera truoc lam khung lon")
 
@@ -403,6 +404,11 @@ final class PipelineTests: XCTestCase {
             composer.compose(photos, settings: settings) { continuation.resume(returning: $0) }
         }
         return try XCTUnwrap(data)
+    }
+
+    private func picture(_ photos: CameraPhotos, _ settings: RenderSettings) async throws -> CGImage {
+        let data = try await compose(photos, settings)
+        return try XCTUnwrap(UIImage(data: data)?.cgImage)
     }
 
     /// Ảnh giả như camera chụp ra: hai màu trên dưới, kèm thông tin chụp.
