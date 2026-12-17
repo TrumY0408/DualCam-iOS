@@ -116,6 +116,7 @@ final class MultiCamCapture: NSObject {
     private var photoReady = false
     /// Các lần chụp đang chờ iOS xử lý (iOS không giữ giúp).
     private var shots: [Int64: PhotoShot] = [:]
+    private let pendingShots = DispatchGroup()
     /// Cho biết máy đang cầm dọc hay ngang, kể cả khi khoá xoay màn hình.
     private var horizon: AVCaptureDevice.RotationCoordinator?
     private var lastFaceMove: [CameraSide: Date] = [:]
@@ -204,8 +205,15 @@ final class MultiCamCapture: NSObject {
     func stop() {
         sessionQueue.async {
             guard self.session.isRunning else { return }
+            self.waitForShots()
             self.session.stopRunning()
         }
+    }
+
+    /// Chờ ảnh đang chụp dở xong (lâu nhất 3 giây) trước khi tắt hoặc đổi camera, để không mất ảnh khi vừa bấm
+    /// chụp đã mở xem lại hay đổi chế độ.
+    private func waitForShots() {
+        _ = pendingShots.wait(timeout: .now() + 3)
     }
 
     /// Đổi 30 / 60 fps khi đang chạy. Trả về số fps thực tế đạt được.
@@ -232,6 +240,7 @@ final class MultiCamCapture: NSObject {
                 completion(self.activeFPS)
                 return
             }
+            self.waitForShots()
             self.photoMode = on
             if on, self.horizon == nil, let back = self.backDevice {
                 self.horizon = AVCaptureDevice.RotationCoordinator(device: back, previewLayer: nil)
@@ -253,6 +262,7 @@ final class MultiCamCapture: NSObject {
                 completion(self.activeFPS)
                 return
             }
+            self.waitForShots()
             let oldInput = self.activeSingleSide == .back ? backInput : frontInput
             let newInput = side == .back ? backInput : frontInput
             let output = side == .back ? self.backOutput : self.frontOutput
@@ -454,6 +464,7 @@ final class MultiCamCapture: NSObject {
         let cameras = [mainBack, wideBack, teleBack].compactMap { $0 }
         guard let front = frontDevice,
               let previous = cameras.first(where: { $0.device === backDevice }) else { return false }
+        waitForShots()
         let fps = backFPS
         let wasRunning = session.isRunning
         if wasRunning { session.stopRunning() }
@@ -1189,11 +1200,14 @@ final class MultiCamCapture: NSObject {
             for (side, output) in outputs {
                 let settings = self.photoSettings(for: output, flash: side == main ? flash : .off, silent: side != main)
                 let id = settings.uniqueID
+                let pending = self.pendingShots
                 group.enter()
+                pending.enter()
                 let shot = PhotoShot(name: side == .back ? "sau" : "truoc") { [weak self] data in
                     result.mutate { if side == .back { $0.back = data } else { $0.front = data } }
                     self?.sessionQueue.async { self?.shots[id] = nil }
                     group.leave()
+                    pending.leave()
                 }
                 self.shots[id] = shot
                 output.capturePhoto(with: settings, delegate: shot)
