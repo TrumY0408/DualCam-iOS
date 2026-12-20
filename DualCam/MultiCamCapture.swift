@@ -126,6 +126,11 @@ final class MultiCamCapture: NSObject {
     private var backIsSmall = false
     /// Đang bật Lưu riêng: cả hai camera đều cần nét.
     private var savesSeparately = false
+    /// Camera trước không chiếm cả khung: lấy khung 4:3 đủ góc cảm biến (16:9 bị cắt mất một phần tư bề ngang).
+    private var frontIsWide = true
+    /// Giá trị `frontIsWide` lúc đặt định dạng lần cuối, và lúc đang đo tải (đo bằng khung 16:9 cho chắc).
+    private var appliedFrontWide = false
+    private var measuring = false
     private var isRecording = false
     /// Cách chạy hai camera hiện tại, và mức tải của từng cách (đo lúc camera chưa chạy).
     private var activePlan: CapturePlan?
@@ -556,14 +561,15 @@ final class MultiCamCapture: NSObject {
 
     /// Camera nào đang ở ô nhỏ, và có lưu riêng không. Camera ở khung lớn luôn chạy nét đủ chi tiết;
     /// camera ở ô nhỏ chạy chế độ mát hơn.
-    func setRoles(frontSmall: Bool, backSmall: Bool, separate: Bool) {
+    func setRoles(frontSmall: Bool, backSmall: Bool, separate: Bool, frontWide: Bool) {
         sessionQueue.async {
             guard self.isMultiCam,
                   self.frontIsSmall != frontSmall || self.backIsSmall != backSmall
-                    || self.savesSeparately != separate else { return }
+                    || self.savesSeparately != separate || self.frontIsWide != frontWide else { return }
             self.frontIsSmall = frontSmall
             self.backIsSmall = backSmall
             self.savesSeparately = separate
+            self.frontIsWide = frontWide
             self.refreshPlan()
         }
     }
@@ -571,7 +577,8 @@ final class MultiCamCapture: NSObject {
     /// Đổi sang cách chạy hợp với vai trò hiện tại. Đang quay thì để yên cho video khỏi khựng.
     private func refreshPlan() {
         guard isMultiCam, isConfigured, !photoReady else { return }
-        if solo == nil, !isRecording, let plan = wantedPlan(), plan != activePlan {
+        if solo == nil, !isRecording, let plan = wantedPlan(),
+           plan != activePlan || frontIsWide != appliedFrontWide {
             applyPlan(plan)
             logPlan()
             applyDeviceState()
@@ -599,7 +606,8 @@ final class MultiCamCapture: NSObject {
 
     private func logPlan() {
         guard let plan = activePlan else { return }
-        Log.camera.notice("dang chay: sau cao=\(plan.backHeight) net sau=\(plan.backSharp) truoc=\(plan.frontSharp) truoc toi da 30=\(plan.frontCapped) hardware=\(self.multiCamCost) pressure=\(self.pressureCost)")
+        let front = frontDevice.map { CMVideoFormatDescriptionGetDimensions($0.activeFormat.formatDescription) }
+        Log.camera.notice("dang chay: sau cao=\(plan.backHeight) net sau=\(plan.backSharp) truoc=\(plan.frontSharp) khung truoc=\(front?.width ?? 0)x\(front?.height ?? 0) truoc toi da 30=\(plan.frontCapped) hardware=\(self.multiCamCost) pressure=\(self.pressureCost)")
     }
 
     /// Tốc độ của camera trước khi máy không nóng.
@@ -1200,7 +1208,11 @@ final class MultiCamCapture: NSObject {
         let key = "\(backDevice?.uniqueID ?? "") \(formatHeight) \(backFPS) \(frontFPS)"
         planCosts = measuredCosts[key] ?? [:]
         guard planCosts.isEmpty else { return }
-        defer { measuredCosts[key] = planCosts }
+        measuring = true
+        defer {
+            measuring = false
+            measuredCosts[key] = planCosts
+        }
         for plan in CapturePlan.toMeasure(highRate: frontFPS > 30, largerHeights: largerHeights) {
             guard applyPlan(plan) else { continue }
             let cost = CapturePlan.Cost(hardware: multiCamCost, pressure: pressureCost)
@@ -1227,25 +1239,45 @@ final class MultiCamCapture: NSObject {
     @discardableResult
     private func applyPlan(_ plan: CapturePlan) -> Bool {
         guard let back = backDevice, let front = frontDevice else { return false }
+        let wide = frontIsWide && !measuring
+        func pickFront(wide: Bool) -> Bool {
+            let ok = selectFormat(for: front, height: formatHeight, fps: plan.frontCapped ? 30 : frontFPS,
+                                  binned: !plan.frontSharp, wide: wide)
+            if plan.frontCapped, ok {
+                frontInput?.videoMinFrameDurationOverride = CMTime(value: 1, timescale: 30)
+            }
+            return ok
+        }
         session.beginConfiguration()
         // Bỏ giới hạn cũ trước khi đổi tốc độ, đặt giới hạn mới sau cùng.
         frontInput?.videoMinFrameDurationOverride = .invalid
         let backOK = selectFormat(for: back, height: plan.backHeight > 1080 ? plan.backHeight : formatHeight,
                                   fps: backFPS, binned: !plan.backSharp)
-        let frontOK = selectFormat(for: front, height: formatHeight, fps: plan.frontCapped ? 30 : frontFPS,
-                                   binned: !plan.frontSharp)
-        if plan.frontCapped, frontOK {
-            frontInput?.videoMinFrameDurationOverride = CMTime(value: 1, timescale: 30)
-        }
+        var frontOK = pickFront(wide: wide)
         session.commitConfiguration()
+        // Mức tải được đo bằng khung 16:9. Khung 4:3 mà nặng quá sức máy (hiếm) thì quay về 16:9.
+        if wide, frontOK, Self.isFourByThree(front.activeFormat), multiCamCost > 1 {
+            Log.camera.notice("khung truoc 4:3 qua tai: hardware=\(self.multiCamCost), ve 16:9")
+            session.beginConfiguration()
+            frontInput?.videoMinFrameDurationOverride = .invalid
+            frontOK = pickFront(wide: false)
+            session.commitConfiguration()
+        }
+        if !measuring { appliedFrontWide = frontIsWide }
         guard backOK, frontOK else { return false }
         activePlan = plan
         return true
     }
 
+    private static func isFourByThree(_ format: AVCaptureDevice.Format) -> Bool {
+        let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
+        return dims.width * 3 == dims.height * 4
+    }
+
     /// Chọn định dạng (hỗ trợ multi-cam nếu đang quay kép), cao đúng `height` (ưu tiên 16:9), chạy được `fps`.
-    /// `binned`: ưu tiên loại gộp điểm ảnh.
-    private func selectFormat(for device: AVCaptureDevice, height: Int32, fps: Int, binned: Bool = false) -> Bool {
+    /// `binned`: ưu tiên loại gộp điểm ảnh. `wide`: ưu tiên 4:3 (đủ góc cảm biến), không có thì 16:9.
+    private func selectFormat(for device: AVCaptureDevice, height: Int32, fps: Int, binned: Bool = false,
+                              wide: Bool = false) -> Bool {
         let target = Float64(fps)
         let fullRange = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
         let videoRange = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
@@ -1263,7 +1295,8 @@ final class MultiCamCapture: NSObject {
             let dims = CMVideoFormatDescriptionGetDimensions(format.formatDescription)
             return dims.width * 9 == dims.height * 16
         }
-        let candidates = widescreen.isEmpty ? usable : widescreen
+        let fourByThree = wide ? usable.filter(Self.isFourByThree) : []
+        let candidates = !fourByThree.isEmpty ? fourByThree : widescreen.isEmpty ? usable : widescreen
 
         func score(_ format: AVCaptureDevice.Format) -> Int {
             let subtype = CMFormatDescriptionGetMediaSubType(format.formatDescription)

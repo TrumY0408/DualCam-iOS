@@ -20,6 +20,9 @@ struct ContentView: View {
     @State private var panel: Panel?
     @State private var pipDragStart: CGPoint?
     @State private var pipDragMoved = false
+    /// Mép dưới thanh trên và mép trên hàng nút dưới (toạ độ màn hình): ô nhỏ phải lộ ra một phần giữa hai mép này.
+    @State private var topBarBottom: CGFloat = 0
+    @State private var controlsTop: CGFloat = .infinity
     @State private var pinchBaseZoom: CGFloat?
     @State private var focusPoint: CGPoint?
     @State private var focusID = 0
@@ -40,12 +43,14 @@ struct ContentView: View {
 
             VStack(spacing: 0) {
                 topBar
+                    .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).maxY } action: { topBarBottom = $0 }
                 Spacer(minLength: 0)
                 if let panel {
                     panelView(panel)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 } else {
                     captureControls
+                        .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { controlsTop = $0 }
                     bottomBar
                 }
             }
@@ -125,6 +130,7 @@ struct ContentView: View {
         GeometryReader { proxy in
             let rect = Canvas.displayRect(in: proxy.size)
             let picture = Canvas.pictureRect(in: proxy.size, shape: shape)
+            let globalTop = proxy.frame(in: .global).minY
             ZStack(alignment: .topLeading) {
                 CameraPreview(renderer: model.previewRenderer, onHardwareButton: { press in
                     model.hardwareButton(press)
@@ -147,7 +153,7 @@ struct ContentView: View {
 
                 Color.clear
                     .contentShape(Rectangle())
-                    .gesture(previewGesture(displayRect: rect, picture: picture))
+                    .gesture(previewGesture(displayRect: rect, picture: picture, globalTop: globalTop))
                     .simultaneousGesture(pinchGesture)
             }
         }
@@ -378,18 +384,20 @@ struct ContentView: View {
 
     // MARK: - Cử chỉ
 
-    /// - kéo ô nhỏ: di chuyển; chạm ô nhỏ: đổi camera chính,
+    /// - kéo ô nhỏ: đặt đi đâu cũng được trong khung (kể cả sau các nút, miễn còn lộ một phần để kéo lại),
+    ///   nhớ chỗ đặt cho lần mở app sau; chạm ô nhỏ: đổi camera chính,
     /// - chạm chỗ khác: lấy nét + đo sáng tại điểm đó,
     /// - đang mở bảng: chạm khung hình để đóng bảng.
-    private func previewGesture(displayRect rect: CGRect, picture: CGRect) -> some Gesture {
+    private func previewGesture(displayRect rect: CGRect, picture: CGRect, globalTop: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { value in
                 guard panel == nil, model.dualCapture, model.layout == .pip,
                       rect.width > 0, rect.height > 0 else { return }
+                let free = pipFreeRange(displayRect: rect, globalTop: globalTop)
                 if pipDragStart == nil {
                     let start = normalized(value.startLocation, in: rect)
                     guard Canvas.pipRectNormalized(center: model.pipCenter, shape: shape).contains(start) else { return }
-                    pipDragStart = Canvas.clampedCenter(model.pipCenter, shape: shape)
+                    pipDragStart = Canvas.clampedCenter(model.pipCenter, shape: shape, free: free)
                 }
                 guard let origin = pipDragStart else { return }
                 if hypot(value.translation.width, value.translation.height) > 8 {
@@ -399,7 +407,7 @@ struct ContentView: View {
                 model.pipCenter = Canvas.clampedCenter(CGPoint(
                     x: origin.x + value.translation.width / rect.width,
                     y: origin.y + value.translation.height / rect.height
-                ), shape: shape)
+                ), shape: shape, free: free)
             }
             .onEnded { value in
                 defer {
@@ -412,7 +420,7 @@ struct ContentView: View {
                 }
                 let isTap = hypot(value.translation.width, value.translation.height) < 10
                 if pipDragStart != nil {
-                    if !pipDragMoved { model.swapCameras() }
+                    if pipDragMoved { model.pipPlaced() } else { model.swapCameras() }
                     return
                 }
                 guard isTap, picture.contains(value.location) else { return }
@@ -420,6 +428,15 @@ struct ContentView: View {
                 focusPoint = value.location
                 focusID += 1
             }
+    }
+
+    /// Khoảng dọc trên khung ghép (pixel, gốc trên) giữa thanh trên và hàng nút dưới.
+    private func pipFreeRange(displayRect rect: CGRect, globalTop: CGFloat) -> ClosedRange<CGFloat>? {
+        let k = Canvas.size.height / rect.height
+        let top = (topBarBottom - globalTop - rect.minY) * k
+        let bottom = (controlsTop - globalTop - rect.minY) * k
+        guard top.isFinite, bottom.isFinite, bottom > top else { return nil }
+        return top...bottom
     }
 
     private func normalized(_ point: CGPoint, in rect: CGRect) -> CGPoint {

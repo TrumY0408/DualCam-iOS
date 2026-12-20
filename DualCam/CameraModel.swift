@@ -75,7 +75,7 @@ final class CameraModel: ObservableObject {
             if backIsMain != oldValue { camerasChanged() }
         }
     }
-    @Published var pipCenter = Canvas.defaultPipCenter { didSet { pushSettings() } }
+    @Published var pipCenter = Canvas.savedPipCenter { didSet { pushSettings() } }
     @Published var showFaceBoxes = true { didSet { pushSettings() } }
     @Published var dualCapture = true {
         didSet {
@@ -600,8 +600,14 @@ final class CameraModel: ObservableObject {
     /// Chạm vào khung hình để lấy nét + đo sáng. `point`: chuẩn hoá trên khung ghép, gốc trên-trái.
     func focus(atCanvasPoint point: CGPoint) {
         let settings = processor.settings.get()
-        guard let target = Canvas.cameraPoint(at: point, settings: settings) else { return }
+        guard let target = Canvas.cameraPoint(at: point, settings: settings,
+                                              aspects: processor.cameraAspects.get()) else { return }
         capture.focus(target.side, at: target.point)
+    }
+
+    /// Kéo ô nhỏ xong: nhớ chỗ này cho lần mở app sau.
+    func pipPlaced() {
+        Canvas.savePipCenter(pipCenter)
     }
 
     /// Nút trắng khi đang quay: chụp một ảnh mà không dừng quay.
@@ -1095,11 +1101,14 @@ final class CameraModel: ObservableObject {
     }
 
     /// Camera ở khung lớn chạy nét đủ chi tiết. Camera ở ô nhỏ (hoặc không hiện) chạy chế độ mát hơn, trừ
-    /// khi lưu riêng.
+    /// khi lưu riêng. Camera trước không chiếm cả khung (ô nhỏ, chia đôi, hoặc ẩn) thì lấy khung 4:3 đủ góc
+    /// cảm biến, để ô nhỏ 3:4 không phải cắt bớt; lưu riêng thì giữ 16:9 cho file riêng của nó.
     private func pushRoles() {
         let hasSmall = layout == .pip || !dualCapture
+        let separate = saveSeparateFiles && canSaveSeparate
         capture.setRoles(frontSmall: backIsMain && hasSmall, backSmall: !backIsMain && hasSmall,
-                         separate: saveSeparateFiles && canSaveSeparate)
+                         separate: separate,
+                         frontWide: !separate && (backIsMain || (dualCapture && layout == .split)))
     }
 
     /// Báo nút Camera Control các giá trị vừa đổi trên màn hình.

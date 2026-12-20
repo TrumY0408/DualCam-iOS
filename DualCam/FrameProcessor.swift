@@ -26,6 +26,8 @@ struct RecordedFiles {
 /// - quay 4K (chỉ camera sau): file ghi khung đủ điểm ảnh, khung Full HD chỉ để xem.
 final class FrameProcessor {
     let settings = Locked(RenderSettings())
+    /// Tỉ lệ rộng / cao (dọc) của hình từng camera gửi tới: camera trước ở ô nhỏ chạy 4:3, khác khung 9:16.
+    let cameraAspects = Locked<[CameraSide: CGFloat]>([:])
     let backFaces = FaceDetector(label: "back")
     let frontFaces = FaceDetector(label: "front")
     let gestures = GestureDetector()
@@ -70,6 +72,7 @@ final class FrameProcessor {
     private var frontPool: CVPixelBufferPool?
     private var fourKPool: CVPixelBufferPool?
     private var frameCounter = 0
+    private var lastAspects: [CameraSide: CGFloat] = [:]
     private var lastMarks = FaceMarks()
 
     // Chỉ truy cập trên `outputQueue`.
@@ -171,6 +174,14 @@ final class FrameProcessor {
         let started = CFAbsoluteTimeGetCurrent()
         backFaces.wantsLandmarks.set(s.beautyBack.isActive)
         frontFaces.wantsLandmarks.set(s.beautyFront.isActive)
+        for (side, buffer) in [(CameraSide.back, backBuffer), (CameraSide.front, frontBuffer)] {
+            guard let buffer else { continue }
+            let aspect = CGFloat(CVPixelBufferGetWidth(buffer)) / CGFloat(max(1, CVPixelBufferGetHeight(buffer)))
+            if lastAspects[side] != aspect {
+                lastAspects[side] = aspect
+                cameraAspects.mutate { $0[side] = aspect }
+            }
+        }
 
         let showBack = Self.isVisible(.back, s)
         let showFront = Self.isVisible(.front, s)

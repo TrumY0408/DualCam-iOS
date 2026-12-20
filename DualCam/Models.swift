@@ -126,13 +126,26 @@ final class Locked<Value> {
 /// Khung hình đầu ra (ảnh và video): dọc 1080 x 1920.
 enum Canvas {
     static let size = CGSize(width: 1080, height: 1920)
-    /// Ô PiP: rộng 30% khung, tỉ lệ 3:4 (dọc), góc trên-phải.
+    /// Ô PiP: rộng 30% khung, tỉ lệ 3:4 (dọc), mặc định góc trên-phải, kéo đi đâu cũng được.
     static let pipWidthFraction: CGFloat = 0.30
     static let pipAspect: CGFloat = 4.0 / 3.0
+    /// Ô PiP đặt được ở bất cứ đâu trong khung, chỉ chừa lề này.
     static let sideMargin: CGFloat = 28
-    static let topMargin: CGFloat = 150     // tránh Dynamic Island
-    static let bottomMargin: CGFloat = 430  // tránh hàng zoom, nút quay và thanh dưới (cả trên iPad)
     static let defaultPipCenter = CGPoint(x: 0.82, y: 0.26)
+    /// Phần ô PiP luôn phải lộ ra ngoài các nút, để còn chạm kéo lại được.
+    static let pipGripFraction: CGFloat = 1.0 / 3.0
+    private static let pipCenterKey = "pipCenter"
+
+    /// Vị trí ô PiP người dùng đặt lần trước (mở lại app vẫn giữ).
+    static var savedPipCenter: CGPoint {
+        guard let saved = UserDefaults.standard.array(forKey: pipCenterKey) as? [Double], saved.count == 2,
+              saved.allSatisfy({ $0.isFinite }) else { return defaultPipCenter }
+        return CGPoint(x: saved[0], y: saved[1])
+    }
+
+    static func savePipCenter(_ center: CGPoint) {
+        UserDefaults.standard.set([Double(center.x), Double(center.y)], forKey: pipCenterKey)
+    }
 
     /// Vị trí khung trên màn hình: rộng hết chiều ngang, dính mép trên (gốc trên-trái).
     /// Phần dưới còn lại của màn hình dành cho thanh điều khiển.
@@ -156,8 +169,8 @@ enum Canvas {
     static func pipRectTopLeft(center: CGPoint, shape: FrameShape = .video) -> CGRect {
         let w = size.width * pipWidthFraction
         let h = w * pipAspect
-        let top = shape == .photo ? shape.rect.minY + sideMargin : topMargin
-        let bottom = shape == .photo ? shape.rect.maxY - sideMargin : size.height - bottomMargin
+        let top = shape.rect.minY + sideMargin
+        let bottom = shape.rect.maxY - sideMargin
         var cx = center.x * size.width
         var cy = center.y * size.height
         cx = min(max(cx, sideMargin + w / 2), size.width - sideMargin - w / 2)
@@ -180,38 +193,51 @@ enum Canvas {
 
     /// Điểm chạm trên khung ghép (chuẩn hoá, gốc trên-trái) -> camera nào và điểm nào trong ảnh camera đó
     /// (chuẩn hoá, gốc trên-trái). Trả về nil nếu chạm vào ô PiP hoặc ngoài vùng có hình.
-    static func cameraPoint(at point: CGPoint, settings: RenderSettings) -> (side: CameraSide, point: CGPoint)? {
+    /// `aspects`: tỉ lệ rộng / cao (đã xoay dọc) của hình từng camera; thiếu thì coi như cùng tỉ lệ với khung.
+    static func cameraPoint(at point: CGPoint, settings: RenderSettings,
+                            aspects: [CameraSide: CGFloat] = [:]) -> (side: CameraSide, point: CGPoint)? {
         let mainSide: CameraSide = settings.backIsMain ? .back : .front
         let secondSide: CameraSide = settings.backIsMain ? .front : .back
         let p = CGPoint(x: point.x * size.width, y: point.y * size.height)
         let full = settings.shape.rect
         guard full.contains(p) else { return nil }
 
-        func imagePoint(in region: CGRect) -> CGPoint {
-            // Ảnh camera (cùng tỉ lệ với cả khung) lấp đầy vùng, cắt phần thừa.
-            let s = max(region.width / full.width, region.height / full.height)
-            let shown = CGSize(width: full.width * s, height: full.height * s)
+        func imagePoint(in region: CGRect, side: CameraSide) -> CGPoint {
+            // Ảnh camera lấp đầy vùng, cắt phần thừa.
+            let aspect = aspects[side].flatMap { $0 > 0 && $0.isFinite ? $0 : nil } ?? full.width / full.height
+            let s = max(region.width / aspect, region.height)
+            let shown = CGSize(width: aspect * s, height: s)
             let origin = CGPoint(x: region.midX - shown.width / 2, y: region.midY - shown.height / 2)
             return CGPoint(x: (p.x - origin.x) / shown.width, y: (p.y - origin.y) / shown.height)
         }
 
-        guard settings.dualCapture else { return (mainSide, imagePoint(in: full)) }
+        guard settings.dualCapture else { return (mainSide, imagePoint(in: full, side: mainSide)) }
         switch settings.layout {
         case .pip:
             if pipRectTopLeft(center: settings.pipCenter, shape: settings.shape).contains(p) { return nil }
-            return (mainSide, imagePoint(in: full))
+            return (mainSide, imagePoint(in: full, side: mainSide))
         case .split:
             let half = full.height / 2
             if p.y < full.midY {
-                return (mainSide, imagePoint(in: CGRect(x: 0, y: full.minY, width: full.width, height: half)))
+                return (mainSide, imagePoint(in: CGRect(x: 0, y: full.minY, width: full.width, height: half),
+                                             side: mainSide))
             }
-            return (secondSide, imagePoint(in: CGRect(x: 0, y: full.midY, width: full.width, height: half)))
+            return (secondSide, imagePoint(in: CGRect(x: 0, y: full.midY, width: full.width, height: half),
+                                           side: secondSide))
         }
     }
 
-    /// Giữ tâm PiP sao cho ô nằm trọn trong khung.
-    static func clampedCenter(_ center: CGPoint, shape: FrameShape = .video) -> CGPoint {
-        let r = pipRectTopLeft(center: center, shape: shape)
+    /// Giữ tâm PiP sao cho ô nằm trọn trong khung. `free`: khoảng dọc trên khung (pixel, gốc trên) không bị
+    /// thanh trên và các nút dưới che; ô phải lộ ít nhất một phần ba trong khoảng đó để còn chạm kéo được.
+    static func clampedCenter(_ center: CGPoint, shape: FrameShape = .video,
+                              free: ClosedRange<CGFloat>? = nil) -> CGPoint {
+        var r = pipRectTopLeft(center: center, shape: shape)
+        if let free {
+            let grip = r.height * pipGripFraction
+            if r.minY > free.upperBound - grip { r.origin.y = free.upperBound - grip }
+            if r.maxY < free.lowerBound + grip { r.origin.y = free.lowerBound + grip - r.height }
+            r = pipRectTopLeft(center: CGPoint(x: r.midX / size.width, y: r.midY / size.height), shape: shape)
+        }
         return CGPoint(x: r.midX / size.width, y: r.midY / size.height)
     }
 }

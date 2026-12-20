@@ -7,7 +7,7 @@ App iOS viết bằng Swift/SwiftUI cho iPhone 16 Pro Max (chạy được trên
 | Tính năng | Cách làm |
 |---|---|
 | Quay/chụp **đồng thời cam sau + cam trước** | `AVCaptureMultiCamSession`, **Full HD 1080p 60 fps** (chạm số FPS ở thanh trên để đổi 30/60). Nếu phần cứng không kham nổi thì tự hạ: 60/30 → 30 → 720p. Máy nóng: tự hạ 30 rồi 24 fps, **không hạ độ nét**. Camera ở khung lớn luôn đọc đủ chi tiết cảm biến; nếu máy kham được, camera sau lấy hình lớn hơn (tới 4K) rồi thu về Full HD cho nét, kèm tăng nét nhẹ; chỉ camera ở ô nhỏ mới chạy chế độ gộp điểm ảnh cho mát (bật LƯU RIÊNG thì cả hai cùng nét nếu máy kham được). Bật/tắt bằng **QUAY KÉP** |
-| 2 kiểu ghép | **Ô nhỏ** 3:4 ở góc trên phải (kéo đi đâu cũng được, chạm để đổi camera chính) và **Chia đôi** trên/dưới |
+| 2 kiểu ghép | **Ô nhỏ** 3:4 ở góc trên phải (kéo tới sát mọi mép khung, kể cả ra sau các nút, miễn còn lộ một phần để kéo lại; mở lại app vẫn ở chỗ cũ; chạm để đổi camera chính) và **Chia đôi** trên/dưới. Camera trước ở ô nhỏ hoặc chia đôi lấy khung 4:3 đủ góc cảm biến (rộng hơn khung 16:9 khoảng 1,33 lần mỗi chiều); tắt khi bật Lưu riêng |
 | **Quay 4K 60** | Chạm `FHD` ở thanh trên (hoặc nút **4K 60** trong bảng): phiên riêng chỉ dùng camera sau, vì iOS chỉ cho 4K tới 30 fps khi chạy cùng camera trước. Zoom 0,5× → 5× liền mạch cả trong lúc quay, HEVC ~55 Mbps (khoảng 400 MB mỗi phút). Làm đẹp và bộ lọc được dựng đủ 2160×3840; không bật thì ghi thẳng khung gốc của camera |
 | Quay video | Tạm dừng / tiếp tục (video vẫn liền một file), chụp ảnh nhanh khi đang quay, đồng hồ đỏ 00:00:00 |
 | **Làm mịn da** | Chỉ làm mịn vùng da mặt, giữ nét mắt, lông mày, môi; có "giữ cạnh" nên viền mũi, tóc, kính không bị nhoè. Thanh trượt 0–100. Mặc định chỉ bật cho cam trước; cam sau để nguyên cho nét |

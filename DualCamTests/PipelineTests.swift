@@ -332,6 +332,63 @@ final class PipelineTests: XCTestCase {
         assertColor(image, at: CGPoint(x: 200, y: 1435), is: .blue, "mep duoi")
     }
 
+    // MARK: - Ô nhỏ camera trước
+
+    /// Camera trước chạy khung 4:3 thì ô nhỏ 3:4 hiện đủ cả khung, không mất mép nào (khung 16:9 bị cắt mất
+    /// trên dưới). Chạm vào nửa camera trước khi chia đôi vẫn lấy nét đúng chỗ.
+    func testFourByThreeFrontFillsPip() throws {
+        let back = CIImage(color: .blue).cropped(to: CGRect(origin: .zero, size: Canvas.size))
+        let red = CIImage(color: .red)
+        var front = CIImage(color: .green).cropped(to: CGRect(x: 0, y: 0, width: 1080, height: 1440))
+        for strip in [CGRect(x: 0, y: 0, width: 60, height: 1440), CGRect(x: 1020, y: 0, width: 60, height: 1440),
+                      CGRect(x: 0, y: 1380, width: 1080, height: 60), CGRect(x: 0, y: 0, width: 1080, height: 60)] {
+            front = red.cropped(to: strip).composited(over: front)
+        }
+        let settings = RenderSettings()
+        let composite = FrameCompositor().compose(back: back, front: front, settings: settings)
+        let image = try XCTUnwrap(CIContext().createCGImage(composite, from: CGRect(origin: .zero, size: Canvas.size)))
+        let pip = Canvas.pipRectTopLeft(center: settings.pipCenter)
+        assertColor(image, at: CGPoint(x: pip.minX + 8, y: pip.midY), is: .red, "mep trai")
+        assertColor(image, at: CGPoint(x: pip.maxX - 8, y: pip.midY), is: .red, "mep phai")
+        assertColor(image, at: CGPoint(x: pip.midX, y: pip.minY + 8), is: .red, "mep tren")
+        assertColor(image, at: CGPoint(x: pip.midX, y: pip.maxY - 8), is: .red, "mep duoi")
+        assertColor(image, at: CGPoint(x: pip.midX, y: pip.midY), is: .green, "giua")
+
+        var split = RenderSettings()
+        split.layout = .split
+        let edge = try XCTUnwrap(Canvas.cameraPoint(at: CGPoint(x: 0.5, y: 0.5001), settings: split,
+                                                    aspects: [.back: 0.5625, .front: 0.75]))
+        XCTAssertEqual(edge.side, .front)
+        XCTAssertEqual(edge.point.y, 1.0 / 6, accuracy: 0.002, "mep tren cua nua duoi")
+        let old = try XCTUnwrap(Canvas.cameraPoint(at: CGPoint(x: 0.5, y: 0.5001), settings: split))
+        XCTAssertEqual(old.point.y, 0.25, accuracy: 0.002, "khong biet ti le thi coi nhu 9:16")
+    }
+
+    /// Ô nhỏ kéo được tới sát mọi mép khung, kể cả sau các nút, nhưng luôn lộ ra một phần để kéo lại được.
+    /// Mở lại app vẫn ở chỗ cũ.
+    func testPipMovesAnywhere() {
+        let bottom = Canvas.pipRectTopLeft(center: CGPoint(x: 0.5, y: 1))
+        XCTAssertEqual(bottom.maxY, Canvas.size.height - Canvas.sideMargin, accuracy: 0.5, "khong xuong duoc day")
+        let top = Canvas.pipRectTopLeft(center: CGPoint(x: 0, y: 0))
+        XCTAssertEqual(top.minY, Canvas.sideMargin, accuracy: 0.5)
+        XCTAssertEqual(top.minX, Canvas.sideMargin, accuracy: 0.5)
+
+        // iPhone: nút dưới chỉ che phần đáy khung, ô nhỏ vẫn xuống tới đáy.
+        let phone = Canvas.clampedCenter(CGPoint(x: 0.5, y: 1), free: 276...1680)
+        XCTAssertEqual(Canvas.pipRectTopLeft(center: phone).maxY, Canvas.size.height - Canvas.sideMargin, accuracy: 0.5)
+        // Nút che nhiều (iPad): ô nhỏ dừng ở chỗ còn lộ một phần ba.
+        let tablet = Canvas.pipRectTopLeft(center: Canvas.clampedCenter(CGPoint(x: 0.5, y: 1), free: 100...1300))
+        XCTAssertEqual(tablet.minY, 1300 - tablet.height / 3, accuracy: 0.5)
+        let high = Canvas.pipRectTopLeft(center: Canvas.clampedCenter(CGPoint(x: 0.5, y: 0), free: 600...1680))
+        XCTAssertEqual(high.maxY, 600 + high.height / 3, accuracy: 0.5)
+
+        defer { UserDefaults.standard.removeObject(forKey: "pipCenter") }
+        Canvas.savePipCenter(CGPoint(x: 0.3, y: 0.9))
+        XCTAssertEqual(Canvas.savedPipCenter, CGPoint(x: 0.3, y: 0.9))
+        UserDefaults.standard.removeObject(forKey: "pipCenter")
+        XCTAssertEqual(Canvas.savedPipCenter, Canvas.defaultPipCenter)
+    }
+
     /// Ảnh ghép to bằng đúng ảnh của camera chính, đúng màu, đúng chỗ, giữ thông tin chụp.
     @MainActor
     func testPhotoKeepsFullSizeOfMainCamera() async throws {
