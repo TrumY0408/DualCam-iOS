@@ -179,8 +179,9 @@ struct ZoomControl: View {
             }
             .onEnded { value in
                 if isOpen {
-                    // Nhấc tay ở đâu đứng yên ở đó: vuốt đã ngắn, vòng mà trôi thêm là lố mức muốn chọn.
-                    finish(at: zoom)
+                    // Nhấc tay ở đâu đứng yên ở đó: vuốt đã ngắn, vòng mà trôi thêm là lố mức muốn chọn. Tính lại từ
+                    // ngón tay, vì `zoom` là mức của lần vẽ trước: vuốt nhanh hoặc máy vẽ chậm thì nó còn cũ.
+                    finish(at: target(value.translation.width, radius: radius))
                 } else {
                     // Chạm nhanh: nhảy tới mốc vừa chạm.
                     let index = active + Int(((value.startLocation.x - width / 2) / Self.spacing).rounded())

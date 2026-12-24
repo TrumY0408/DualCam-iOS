@@ -8,9 +8,12 @@ on:
       only:
         description: "Chỉ chạy một bài, ví dụ DualCamTests/PipelineTests/testZoomScale (bỏ trống = chạy hết)"
         default: ""
+      repeat:
+        description: "Chạy lặp lại bao nhiêu lần, để soi bài lúc đạt lúc trượt (bỏ trống = một lần)"
+        default: ""
 
 concurrency:
-  group: kiem-thu
+  group: kiem-thu-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -68,12 +71,13 @@ jobs:
       - name: Chạy kiểm thử
         env:
           ONLY: ${{ inputs.only }}
+          REPEAT: ${{ inputs.repeat }}
         run: |
           set -o pipefail
           xcodebuild test-without-building \
             -project DualCam.xcodeproj -scheme DualCam \
             -destination "id=$UDID" -derivedDataPath build \
-            -resultBundlePath ket-qua.xcresult ${ONLY:+"-only-testing:$ONLY"}
+            -resultBundlePath ket-qua.xcresult ${ONLY:+"-only-testing:$ONLY"} ${REPEAT:+-test-iterations "$REPEAT"}
 
       - name: Gom ảnh chụp giao diện
         if: always()
