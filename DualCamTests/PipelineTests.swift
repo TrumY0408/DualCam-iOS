@@ -602,7 +602,9 @@ final class PipelineTests: XCTestCase {
                     print("khong doc lai duoc anh trong Thu vien")
                 }
             }
-            if turn == 0 { _ = try await snapshot(GalleryView(store: store) {}, name: "o-live", wait: 5) }
+            let thumbnail = await CaptureStore.thumbnail(for: item, url: store.url(for: item), width: 440)
+            XCTAssertNotNil(thumbnail, "o xem lai cua Live Photo bi trong")
+            if turn == 0 { _ = try await snapshot(GalleryView(store: store) {}, name: "o-live", wait: 25) }
             store.remove([item])
             XCTAssertFalse(FileManager.default.fileExists(atPath: movieURL.path), "xoa anh thi phim cung phai xoa")
         }
