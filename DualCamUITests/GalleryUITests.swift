@@ -11,6 +11,12 @@ final class GalleryUITests: XCTestCase {
         let open = app.buttons["Xem lại ảnh và video"]
         XCTAssertTrue(open.waitForExistence(timeout: 30), app.debugDescription)
         sleep(2)
+        // Thanh trên của chế độ ẢNH có nút Live Photo.
+        app.buttons["ẢNH"].tap()
+        XCTAssertTrue(app.buttons["Live Photo"].waitForExistence(timeout: 5), app.debugDescription)
+        sleep(1)
+        try save("che-do-anh")
+        app.buttons["VIDEO"].tap()
         open.tap()
         XCTAssertTrue(app.staticTexts["18 mục"].waitForExistence(timeout: 10), app.debugDescription)
         let cells = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Ảnh, "))

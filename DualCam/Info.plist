@@ -25,7 +25,7 @@
 	<key>NSCameraUsageDescription</key>
 	<string>DualCam cần camera để quay và chụp đồng thời bằng camera trước và camera sau.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>DualCam cần micro để ghi âm khi quay video.</string>
+	<string>DualCam cần micro để ghi âm khi quay video và chụp Live Photo.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>DualCam cần quyền lưu ảnh và video vào Thư viện Ảnh.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

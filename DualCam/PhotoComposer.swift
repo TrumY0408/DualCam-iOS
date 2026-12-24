@@ -11,6 +11,8 @@ struct CameraPhotos {
     var frontMirrored = true
     /// Ảnh của từng camera lớn hơn cỡ này thì thu về trước khi sửa (nil = giữ nguyên).
     var maxPixels: Int?
+    /// Mã ghép với phim, khi ảnh là một nửa của Live Photo.
+    var livePair: String?
 }
 
 /// Ghép ảnh gốc của hai camera thành một ảnh 4:3 đủ điểm ảnh, lưu như app Camera: HEIC, màu Display P3, kèm
@@ -93,7 +95,7 @@ final class PhotoComposer {
         let hasHDR = layers.values.contains { $0.hdr != nil }
         return encode(composed { $0.image },
                       hdr: hasHDR ? composed { $0.hdr ?? $0.image } : nil,
-                      properties: main.properties)
+                      properties: Self.metadata(from: main.properties, livePair: photos.livePair))
     }
 
     /// Đọc ảnh, làm đẹp và lọc màu như trên màn hình.
@@ -134,7 +136,7 @@ final class PhotoComposer {
         return FaceDetector.faces(in: picture)
     }
 
-    private static func turned(_ image: CIImage, by degrees: Int) -> CIImage {
+    static func turned(_ image: CIImage, by degrees: Int) -> CIImage {
         switch degrees {
         case 90: return image.oriented(.right)
         case 180: return image.oriented(.down)
@@ -144,7 +146,7 @@ final class PhotoComposer {
     }
 
     private func encode(_ image: CIImage, hdr: CIImage?, properties: [String: Any]) -> Data? {
-        let tagged = image.settingProperties(Self.metadata(from: properties))
+        let tagged = image.settingProperties(properties)
         let options: [CIImageRepresentationOption: Any] = [
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92
         ]
@@ -162,8 +164,11 @@ final class PhotoComposer {
 
     /// Giữ thông tin chụp của camera chính (máy, ống kính, ISO, tốc độ, giờ chụp); bỏ phần chỉ đúng với ảnh gốc
     /// (kích thước, chiều xoay, dữ liệu riêng của Apple).
-    private static func metadata(from properties: [String: Any]) -> [String: Any] {
+    private static func metadata(from properties: [String: Any], livePair: String?) -> [String: Any] {
         var result: [String: Any] = [kCGImagePropertyOrientation as String: 1]
+        if let livePair {
+            result[kCGImagePropertyMakerAppleDictionary as String] = [LivePhotoPair.makerKey: livePair]
+        }
         if var exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any] {
             exif[kCGImagePropertyExifPixelXDimension as String] = nil
             exif[kCGImagePropertyExifPixelYDimension as String] = nil

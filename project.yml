@@ -8,8 +8,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "2.3"
-    CURRENT_PROJECT_VERSION: "20"
+    MARKETING_VERSION: "2.4"
+    CURRENT_PROJECT_VERSION: "21"
 targets:
   DualCam:
     type: application
@@ -27,6 +27,7 @@ targets:
         PRODUCT_NAME: DualCam
         PRODUCT_BUNDLE_IDENTIFIER: vn.appcamera.dualcam
         INFOPLIST_FILE: DualCam/Info.plist
+        SWIFT_OBJC_BRIDGING_HEADER: DualCam/PhotoGuard.h
         TARGETED_DEVICE_FAMILY: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_STYLE: Automatic

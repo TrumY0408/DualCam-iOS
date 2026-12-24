@@ -254,6 +254,16 @@ struct ContentView: View {
                 HStack(spacing: 0) {
                     if model.mode == .photo {
                         Button {
+                            model.toggleLivePhoto()
+                        } label: {
+                            Image(systemName: model.takesLivePhoto ? "livephoto" : "livephoto.slash")
+                                .foregroundStyle(model.takesLivePhoto ? Color.yellow : Color.white)
+                                .opacity(model.canChoosePhotoSize ? 1 : 0.4)
+                                .frame(width: 40, height: 34)
+                        }
+                        .accessibilityLabel("Live Photo")
+                        .accessibilityValue(model.takesLivePhoto ? "Bật" : "Tắt")
+                        Button {
                             model.cyclePhotoFlash()
                         } label: {
                             Image(systemName: flashIcon)

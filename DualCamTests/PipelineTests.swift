@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import Photos
 import SwiftUI
 import Vision
 import XCTest
@@ -542,6 +543,96 @@ final class PipelineTests: XCTestCase {
         // "Bản tạm" mà Thư viện không nhận thì vẫn phải lưu được như ảnh thường.
         let proxyResult = await PhotoLibrary.save(photo, kind: .photo, isProxy: true)
         XCTAssertNotNil(proxyResult.assetID, "luu ban tam: \(proxyResult)")
+    }
+
+    // MARK: - Live Photo
+
+    /// Live Photo có lọc màu, làm đẹp: phim dựng lại cùng màu, đúng chiều, còn tiếng. Ảnh và phim mang cùng một mã nên
+    /// iOS mở được thành Live Photo, và Thư viện Ảnh nhận cả cặp.
+    @MainActor
+    func testEditedLivePhotoStaysLive() async throws {
+        var camera = RenderSettings()
+        camera.dualCapture = false
+        let files = try await record(frames: 45, separate: false, settings: camera)
+        let movie = LiveMovie(url: try XCTUnwrap(files.main, "khong co phim: \(files.problem ?? "?")"),
+                              stillTime: CMTime(value: 21, timescale: 30))
+        let original = try makePhoto(width: 1512, height: 2016, top: .red, bottom: .blue)
+        var settings = camera
+        settings.shape = .photo
+        settings.colorFilter = .warm
+        settings.beautyBack = .standard
+
+        let renderer = LiveMovieRenderer(), store = CaptureStore()
+        for turn in [0, 90] {
+            let pair = UUID().uuidString
+            let made = try await compose(CameraPhotos(back: original, turn: turn, livePair: pair), settings)
+            print("anh ghep da co ma live: \(LivePhotoPair.identifier(of: made) == pair)")
+            let photo = LivePhotoPair.tagged(made, with: pair)
+            XCTAssertEqual(LivePhotoPair.identifier(of: photo), pair)
+            let picture = try XCTUnwrap(UIImage(data: photo)?.cgImage)
+            XCTAssertEqual([picture.width, picture.height], turn == 0 ? [1512, 2016] : [2016, 1512])
+
+            let rendered = await renderer.render(movie, settings: settings, turn: turn, identifier: pair)
+            let edited = try XCTUnwrap(rendered, "khong dung lai duoc phim, xoay \(turn)")
+            try await checkVideo(edited, minimumDuration: 1, size: turn == 0 ? Canvas.size : CGSize(width: 1920, height: 1080))
+            let image = try await frame(of: edited)
+            assertColor(image, at: turn == 0 ? CGPoint(x: 540, y: 100) : CGPoint(x: 1900, y: 540), is: .red, "phim live, xoay \(turn)")
+            assertColor(image, at: turn == 0 ? CGPoint(x: 540, y: 1800) : CGPoint(x: 20, y: 540), is: .blue, "phim live, xoay \(turn)")
+
+            let asset = AVURLAsset(url: edited)
+            let tag = try await asset.load(.metadata).first { $0.identifier == .quickTimeMetadataContentIdentifier }
+            let tagged = try await tag?.load(.stringValue)
+            XCTAssertEqual(tagged, pair)
+            let still = try await stillTime(of: asset)
+            XCTAssertEqual(still, 0.7, accuracy: 0.04)
+
+            let item = try XCTUnwrap(store.addPhoto(data: photo, assetID: "thu", movie: edited))
+            let movieURL = try XCTUnwrap(store.movieURL(for: item))
+            let live = await LivePhotoLoader.load(item, from: store)
+            XCTAssertNotNil(live, "iOS khong ghep duoc anh voi phim, xoay \(turn)")
+            XCTAssertEqual(CaptureStore().items.first?.movieName, item.movieName, "mo lai app van la Live Photo")
+
+            if PhotoLibrary.canAdd {
+                let saved = await PhotoLibrary.save(store.url(for: item), kind: .photo, movie: movieURL)
+                let id = try XCTUnwrap(saved.assetID, "luu live: \(saved)")
+                if let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject {
+                    XCTAssertTrue(asset.mediaSubtypes.contains(.photoLive), "Thu vien phai nhan la Live Photo")
+                    print("Thu vien nhan Live Photo: \(asset.pixelWidth)x\(asset.pixelHeight)")
+                } else {
+                    print("khong doc lai duoc anh trong Thu vien")
+                }
+            }
+            if turn == 0 { _ = try await snapshot(GalleryView(store: store) {}, name: "o-live", wait: 5) }
+            store.remove([item])
+            XCTAssertFalse(FileManager.default.fileExists(atPath: movieURL.path), "xoa anh thi phim cung phai xoa")
+        }
+        try? FileManager.default.removeItem(at: movie.url)
+    }
+
+    /// Mốc lúc bấm chụp ghi trong phim.
+    private func stillTime(of asset: AVURLAsset) async throws -> Double {
+        let tracks = try await asset.loadTracks(withMediaType: .metadata)
+        let output = AVAssetReaderTrackOutput(track: try XCTUnwrap(tracks.first, "phim thieu moc thoi gian"), outputSettings: nil)
+        let reader = try AVAssetReader(asset: asset)
+        let adaptor = AVAssetReaderOutputMetadataAdaptor(assetReaderTrackOutput: output)
+        reader.add(output)
+        XCTAssertTrue(reader.startReading())
+        while let group = adaptor.nextTimedMetadataGroup() {
+            if group.items.contains(where: { $0.identifier?.rawValue == "mdta/" + LivePhotoPair.stillKey }) {
+                return group.timeRange.start.seconds
+            }
+        }
+        return -1
+    }
+
+    /// iOS từ chối một lệnh chụp thì app nhận được lý do để chụp kiểu khác, không văng.
+    func testRefusedCaptureDoesNotCrash() {
+        let settings = AVCapturePhotoSettings()
+        settings.livePhotoMovieFileURL = LiveMovie.temporaryURL()
+        let shot = PhotoShot(id: settings.uniqueID, name: "thu") { _, _, _ in XCTFail("khong duoc goi") }
+        let problem = shot.fire(on: AVCapturePhotoOutput(), settings: settings)
+        print("iOS tu choi chup: \(problem ?? "khong")")
+        XCTAssertNotNil(problem)
     }
 
     // MARK: - Chụp bằng 3 camera sau

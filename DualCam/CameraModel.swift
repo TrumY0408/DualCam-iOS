@@ -27,6 +27,11 @@ final class CameraModel: ObservableObject {
     @Published private(set) var photoLargest = false { didSet { pushSettings() } }
     /// Cỡ ảnh của từng camera ở chế độ ẢNH (triệu điểm ảnh); rỗng khi ảnh lấy từ khung đang xem.
     @Published private(set) var photoMegapixels: [CameraSide: Int] = [:]
+    /// Chụp Live Photo bằng camera sau. Lần mở app sau vẫn giữ.
+    @Published private(set) var livePhoto = UserDefaults.standard.bool(forKey: CameraModel.livePhotoKey) {
+        didSet { pushSettings() }
+    }
+    private static let livePhotoKey = "livePhoto"
     /// Đèn flash khi chụp ảnh. Tự động như app Camera.
     @Published var photoFlash: AVCaptureDevice.FlashMode = .auto
     @Published private(set) var isRecording = false
@@ -131,6 +136,7 @@ final class CameraModel: ObservableObject {
     private let capture: MultiCamCapture
     private let processor: FrameProcessor
     private let composer = PhotoComposer()
+    private let liveRenderer = LiveMovieRenderer()
     private var isConfigured = false
     /// Camera đang đổi giữa VIDEO và ẢNH; bấm quay lúc này thì chờ đổi xong mới quay.
     private var isSwitchingMode = false
@@ -219,6 +225,13 @@ final class CameraModel: ObservableObject {
                 self.showToast("Quay 4K bị lỗi trên máy này, đã về Full HD")
             }
         }
+        capture.onLiveLost = { [weak self] in
+            Task { @MainActor in
+                guard let self, self.livePhoto else { return }
+                self.livePhoto = false
+                self.showToast("Live Photo bị lỗi, đã chuyển về ảnh thường")
+            }
+        }
         capture.onPhotoSizeChange = { [weak self] sizes in
             Task { @MainActor in
                 self?.photoMegapixels = sizes
@@ -270,6 +283,8 @@ final class CameraModel: ObservableObject {
     /// Ảnh để nguyên như iOS chụp ra, không làm đẹp hay lọc màu.
     private var keepsOriginalPhoto: Bool { !beautyBack.isActive && colorFilter == .original }
     var canChoosePhotoSize: Bool { usesRearPhoto }
+    /// Lần bấm chụp tới có ra Live Photo không. Có camera trước thì iOS không cho chụp Live Photo.
+    var takesLivePhoto: Bool { livePhoto && usesRearPhoto }
 
     /// Lưu riêng chỉ có ý nghĩa khi đang quay kép.
     var canSaveSeparate: Bool { supportsDualCapture && dualCapture }
@@ -505,6 +520,16 @@ final class CameraModel: ObservableObject {
         showToast(photoLargest ? "Ảnh 48 MP ở ống kính có hỗ trợ, khi không phóng to" : "Ảnh 24 MP như app Camera")
     }
 
+    func toggleLivePhoto() {
+        guard usesRearPhoto else {
+            showToast("Live Photo chỉ chụp được bằng riêng camera sau")
+            return
+        }
+        livePhoto.toggle()
+        UserDefaults.standard.set(livePhoto, forKey: Self.livePhotoKey)
+        showToast(livePhoto ? "Bật Live Photo: có tiếng và chuyển động trước, sau lúc bấm" : "Tắt Live Photo")
+    }
+
     /// Đổi camera giữa quay video (9:16) và chụp ảnh (4:3).
     private func switchMode() {
         pushSettings()
@@ -733,7 +758,8 @@ final class CameraModel: ObservableObject {
             self.flash = false
         }
         let background = BackgroundTime("photo")
-        let keep: (Data?, Bool) -> Void = { data, isProxy in
+        if takesLivePhoto, !isRecording { showToast("LIVE · giữ yên máy") }
+        let keep: (Data?, Bool, URL?) -> Void = { data, isProxy, movie in
             Task { @MainActor in
                 defer { background.end() }
                 guard let data else {
@@ -741,16 +767,16 @@ final class CameraModel: ObservableObject {
                     return
                 }
                 // Giữ bản trong app trước, rồi mới chép vào Thư viện: lỡ lưu hỏng vẫn còn để lưu lại.
-                guard let item = self.store.addPhoto(data: data, assetID: nil, isProxy: isProxy) else {
+                guard let item = self.store.addPhoto(data: data, assetID: nil, isProxy: isProxy, movie: movie) else {
                     self.showToast("Không lưu được ảnh — kiểm tra bộ nhớ iPhone")
                     return
                 }
                 let result = await self.copyToLibrary(item)
                 if let image = await self.store.latestThumbnail() { self.thumbnail = image }
-                self.report([result], savedMessage: "Đã lưu ảnh vào Thư viện")
+                self.report([result], savedMessage: item.movieName == nil ? "Đã lưu ảnh vào Thư viện" : "Đã lưu Live Photo vào Thư viện")
             }
         }
-        let save: (Data?) -> Void = { keep($0, false) }
+        let save: (Data?) -> Void = { keep($0, false, nil) }
         // Đang quay, hoặc ở chế độ VIDEO: lấy luôn khung đang xem, video không bị khựng.
         let processor = self.processor
         guard mode == .photo, !isRecording else {
@@ -778,16 +804,34 @@ final class CameraModel: ObservableObject {
         }
         // Riêng camera sau: lưu đúng file iOS chụp ra (24 / 48 MP, HDR, đủ thông tin). Chỉ dựng lại khi có làm
         // đẹp hoặc lọc màu, vẫn đủ điểm ảnh.
-        let original = keepsOriginalPhoto
+        let original = keepsOriginalPhoto, liveRenderer = self.liveRenderer
         capture.captureRear(flash: flash) { photo in
             guard let photo else {
                 capture.capturePhotos(sides, main: main, flash: flash, completion: finish)
                 return
             }
             if original, photo.turn == 0 {
-                keep(photo.data, photo.isProxy)
-            } else {
-                finish(CameraPhotos(back: photo.data, turn: photo.turn, maxPixels: photo.pixels))
+                keep(photo.data, photo.isProxy, photo.movie?.url)
+                return
+            }
+            var photos = CameraPhotos(back: photo.data, turn: photo.turn, maxPixels: photo.pixels)
+            guard let movie = photo.movie else {
+                finish(photos)
+                return
+            }
+            // Live Photo: phim cũng phải làm đẹp, lọc màu như ảnh. Phim hỏng thì vẫn lưu ảnh.
+            let pair = UUID().uuidString
+            photos.livePair = pair
+            composer.compose(photos, settings: settings) { data in
+                Task.detached {
+                    defer { try? FileManager.default.removeItem(at: movie.url) }
+                    guard let data else {
+                        processor.capturePhoto(completion: save)
+                        return
+                    }
+                    let edited = await liveRenderer.render(movie, settings: settings, turn: photo.turn, identifier: pair)
+                    keep(edited == nil ? data : LivePhotoPair.tagged(data, with: pair), false, edited)
+                }
             }
         }
     }
@@ -796,7 +840,8 @@ final class CameraModel: ObservableObject {
     private func copyToLibrary(_ item: CaptureItem) async -> PhotoLibrary.SaveResult {
         activeSaves += 1
         defer { activeSaves -= 1 }
-        let result = await PhotoLibrary.save(store.url(for: item), kind: item.kind, isProxy: item.isProxy == true)
+        let result = await PhotoLibrary.save(store.url(for: item), kind: item.kind, isProxy: item.isProxy == true,
+                                             movie: store.movieURL(for: item))
         if let id = result.assetID { store.markSaved(item.id, assetID: id) }
         return result
     }
@@ -1119,7 +1164,7 @@ final class CameraModel: ObservableObject {
     private func pushSettings() {
         pushRoles()
         syncCameraButton()
-        capture.setPhotoOptions(largest: photoLargest, plain: keepsOriginalPhoto)
+        capture.setPhotoOptions(largest: photoLargest, plain: keepsOriginalPhoto, live: livePhoto)
         processor.settings.set(RenderSettings(
             beautyBack: beautyBack,
             beautyFront: beautyFront,

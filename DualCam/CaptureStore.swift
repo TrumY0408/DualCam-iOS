@@ -20,6 +20,8 @@ struct CaptureItem: Codable, Identifiable, Equatable {
     var label: String?
     /// Ảnh camera sau còn chờ iOS xử lý nốt: phải đưa vào Thư viện đúng loại "bản tạm" thì mới thành ảnh 24 MP.
     var isProxy: Bool?
+    /// Phim đi kèm khi là Live Photo.
+    var movieName: String?
 }
 
 /// Giữ bản sao 30 ảnh/video gần nhất trong thư mục của app (không sao lưu lên iCloud).
@@ -66,8 +68,18 @@ final class CaptureStore: ObservableObject {
         folder.appendingPathComponent(item.fileName)
     }
 
+    /// Phim của Live Photo, nil nếu là ảnh thường.
+    func movieURL(for item: CaptureItem) -> URL? {
+        item.movieName.map { folder.appendingPathComponent($0) }
+    }
+
+    private func removeFiles(of item: CaptureItem) {
+        for file in [url(for: item), movieURL(for: item)].compactMap({ $0 }) { try? FileManager.default.removeItem(at: file) }
+    }
+
+    /// `movie`: phim đi kèm của Live Photo, được chuyển vào thư mục của app.
     @discardableResult
-    func addPhoto(data: Data, assetID: String?, isProxy: Bool = false) -> CaptureItem? {
+    func addPhoto(data: Data, assetID: String?, isProxy: Bool = false, movie: URL? = nil) -> CaptureItem? {
         let id = UUID()
         let name = id.uuidString + (Self.isHEIF(data) ? ".heic" : ".jpg")
         do {
@@ -75,8 +87,17 @@ final class CaptureStore: ObservableObject {
         } catch {
             return nil
         }
-        let item = CaptureItem(id: id, kind: .photo, fileName: name, assetID: assetID, date: Date(), label: nil,
+        var item = CaptureItem(id: id, kind: .photo, fileName: name, assetID: assetID, date: Date(), label: nil,
                                isProxy: isProxy ? true : nil)
+        if let movie {
+            let movieName = id.uuidString + ".mov"
+            do {
+                try FileManager.default.moveItem(at: movie, to: folder.appendingPathComponent(movieName))
+                item.movieName = movieName
+            } catch {
+                Log.save.error("khong giu duoc phim live: \(error.localizedDescription, privacy: .public)")
+            }
+        }
         insert(item)
         return item
     }
@@ -141,7 +162,7 @@ final class CaptureStore: ObservableObject {
     }
 
     func remove(_ gone: [CaptureItem]) {
-        for item in gone { try? FileManager.default.removeItem(at: url(for: item)) }
+        gone.forEach(removeFiles)
         let ids = Set(gone.map(\.id))
         items.removeAll { ids.contains($0.id) }
         save()
@@ -195,8 +216,7 @@ final class CaptureStore: ObservableObject {
         items.insert(item, at: 0)
         // Chỉ dọn mục đã có trong Thư viện Ảnh; mục chưa lưu được thì giữ lại để lưu sau.
         while items.count > maxItems, let index = items.lastIndex(where: { $0.assetID != nil }) {
-            let old = items.remove(at: index)
-            try? FileManager.default.removeItem(at: url(for: old))
+            removeFiles(of: items.remove(at: index))
         }
         save()
     }

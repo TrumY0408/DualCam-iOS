@@ -83,6 +83,7 @@ final class MultiCamCapture: NSObject {
     private(set) var supportsFourK = false
     private var photoLargest = false
     private var photoPlain = true
+    private var photoLive = false
 
     private(set) var backDevice: AVCaptureDevice?
     private(set) var frontDevice: AVCaptureDevice?
@@ -107,6 +108,8 @@ final class MultiCamCapture: NSObject {
     var onNotice: ((String) -> Void)?
     /// Gọi khi phiên 4K hỏng liên tục nên đã quay về Full HD.
     var onFourKLost: (() -> Void)?
+    /// Gọi khi camera hỏng lúc đang bật Live Photo nên đã tắt nó.
+    var onLiveLost: (() -> Void)?
     /// Gọi khi chống rung không bật được cùng cấu hình hiện tại.
     var onStabilizationRejected: (() -> Void)?
     /// Gọi khi zoom bằng nút Camera Control của iPhone 16.
@@ -249,9 +252,9 @@ final class MultiCamCapture: NSObject {
     }
 
     /// Chờ ảnh đang chụp dở xong (lâu nhất 3 giây) trước khi tắt hoặc đổi camera, để không mất ảnh khi vừa bấm
-    /// chụp đã mở xem lại hay đổi chế độ.
+    /// chụp đã mở xem lại hay đổi chế độ. Live Photo còn quay tiếp 1,5 giây sau lúc bấm nên chờ lâu hơn.
     private func waitForShots() {
-        _ = pendingShots.wait(timeout: .now() + 3)
+        _ = pendingShots.wait(timeout: .now() + (photoLive ? 5 : 3))
     }
 
     /// Đổi 30 / 60 fps khi đang chạy. Trả về số fps thực tế đạt được.
@@ -395,6 +398,7 @@ final class MultiCamCapture: NSObject {
                                    teleZoom: info?.teleZoom ?? lens.teleZoom)
         }
         guard let rear else { return false }
+        rear.setLive(photoLive)
         releaseBack(backInput)
         guard rear.open(rear.wanted(for: desiredDisplayZoom, settled: true)) else {
             rear.close()
@@ -432,14 +436,24 @@ final class MultiCamCapture: NSObject {
         }
     }
 
-    /// Cỡ ảnh người dùng chọn. `plain`: không làm đẹp, không lọc màu.
-    func setPhotoOptions(largest: Bool, plain: Bool) {
+    /// Cỡ ảnh người dùng chọn. `plain`: không làm đẹp, không lọc màu. `live`: chụp Live Photo.
+    func setPhotoOptions(largest: Bool, plain: Bool, live: Bool) {
         sessionQueue.async {
+            if self.photoLive != live { self.setLive(live) }
             guard self.photoLargest != largest || self.photoPlain != plain else { return }
             self.photoLargest = largest
             self.photoPlain = plain
             self.updatePhotoSize()
         }
+    }
+
+    private func setLive(_ on: Bool) {
+        if rearActive { waitForShots() }
+        photoLive = on
+        rear?.setLive(on)
+        guard rearActive else { return }
+        updatePhotoSize()
+        applyDeviceState()
     }
 
     private func updatePhotoSize() {
@@ -931,7 +945,11 @@ final class MultiCamCapture: NSObject {
             guard let self else { return }
             self.sessionQueue.async {
                 guard source === self.live else { return }
-                if let solo = self.solo {
+                if self.rearActive, self.photoLive {
+                    // Thử bỏ Live Photo trước, có thể chính nó làm camera hỏng.
+                    self.setLive(false)
+                    self.onLiveLost?()
+                } else if let solo = self.solo {
                     // Phiên riêng của camera sau hỏng nhiều lần: quay về phiên hai camera.
                     self.soloErrors[solo, default: 0] += 1
                     if self.soloErrors[solo, default: 0] >= 3, !self.isRecording {
@@ -1467,7 +1485,7 @@ final class MultiCamCapture: NSObject {
                 let pending = self.pendingShots
                 group.enter()
                 pending.enter()
-                let shot = PhotoShot(id: id, name: side == .back ? "sau" : "truoc") { [weak self] data, _ in
+                let shot = PhotoShot(id: id, name: side == .back ? "sau" : "truoc") { [weak self] data, _, _ in
                     result.mutate { if side == .back { $0.back = data } else { $0.front = data } }
                     self?.sessionQueue.async { self?.shots[id] = nil }
                     group.leave()

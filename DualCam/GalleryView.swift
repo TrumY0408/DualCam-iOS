@@ -1,5 +1,6 @@
 import AVFoundation
 import AVKit
+import Photos
 import SwiftUI
 import UIKit
 
@@ -16,6 +17,8 @@ struct GalleryView: View {
     @State private var picked: Set<UUID>?
     @State private var askDelete = false
     @State private var trimTarget: CaptureItem?
+    /// Các mục có Live Photo đang mở bảng chia sẻ.
+    @State private var sharing: ShareBatch?
     @State private var message: String?
     @State private var messageTask: Task<Void, Never>?
 
@@ -100,6 +103,7 @@ struct GalleryView: View {
             let only = deleteTargets.filter { $0.assetID == nil }.count
             if only > 0 { Text("\(only) mục chưa vào Thư viện Ảnh, xoá là mất hẳn.") }
         }
+        .sheet(item: $sharing) { ShareSheet(items: $0.items).presentationDetents([.medium, .large]) }
         .sheet(item: $trimTarget) { item in
             TrimView(url: store.url(for: item)) { trimmedURL in
                 saveTrimmed(trimmedURL)
@@ -155,9 +159,7 @@ struct GalleryView: View {
 
     private var pickBar: some View {
         HStack(spacing: 0) {
-            ShareLink(items: pickedItems.map { store.url(for: $0) }) {
-                ToolLabel(icon: "square.and.arrow.up", title: "Chia sẻ")
-            }
+            shareButton(pickedItems)
             Button {
                 askDelete = true
             } label: {
@@ -199,7 +201,7 @@ struct GalleryView: View {
             Color.black.ignoresSafeArea()
             TabView(selection: $selection) {
                 ForEach(store.items) { item in
-                    GalleryPage(item: item, url: store.url(for: item), isActive: selection == item.id)
+                    GalleryPage(item: item, store: store, isActive: selection == item.id)
                         .tag(Optional(item.id))
                 }
             }
@@ -249,9 +251,7 @@ struct GalleryView: View {
     private var toolbar: some View {
         HStack(spacing: 0) {
             if let item = current {
-                ShareLink(item: store.url(for: item)) {
-                    ToolLabel(icon: "square.and.arrow.up", title: "Chia sẻ")
-                }
+                shareButton([item])
                 if item.kind == .video {
                     Button {
                         trimTarget = item
@@ -281,6 +281,31 @@ struct GalleryView: View {
     }
 
     // MARK: - Hành động
+
+    /// `ShareLink` chỉ gửi được phần ảnh của Live Photo, nên có Live Photo thì mở bảng chia sẻ kiểu UIKit.
+    @ViewBuilder
+    private func shareButton(_ items: [CaptureItem]) -> some View {
+        let label = ToolLabel(icon: "square.and.arrow.up", title: "Chia sẻ")
+        if items.contains(where: { $0.movieName != nil }) {
+            Button {
+                Task { @MainActor in
+                    var parts: [Any] = []
+                    for item in items {
+                        if let live = await LivePhotoLoader.load(item, from: store) {
+                            parts.append(live)
+                        } else {
+                            parts.append(store.url(for: item))
+                        }
+                    }
+                    sharing = ShareBatch(items: parts)
+                }
+            } label: {
+                label
+            }
+        } else {
+            ShareLink(items: items.map { store.url(for: $0) }) { label }
+        }
+    }
 
     private func delete(_ items: [CaptureItem], fromPhotos: Bool) {
         Task { @MainActor in
@@ -485,6 +510,7 @@ private struct GalleryCell: View {
                     .minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
+            if item.movieName != nil { Image(systemName: "livephoto") }
             if item.kind == .video {
                 Image(systemName: "play.fill")
                     .font(.system(size: 9))
@@ -504,6 +530,7 @@ private struct GalleryCell: View {
 
     private var spokenLabel: String {
         var parts = [item.kind == .photo ? "Ảnh" : "Video"]
+        if item.movieName != nil { parts.append("Live Photo") }
         if let label = item.label { parts.append(label) }
         parts.append(item.date.formatted(date: .abbreviated, time: .shortened))
         if item.assetID == nil { parts.append("chưa vào Thư viện Ảnh") }
@@ -553,17 +580,23 @@ private struct ToolLabel: View {
 /// Một trang: ảnh, hoặc trình phát video.
 private struct GalleryPage: View {
     let item: CaptureItem
-    let url: URL
+    let store: CaptureStore
     let isActive: Bool
 
     @State private var image: UIImage?
+    /// Có khi là Live Photo: chạm giữ để xem chuyển động.
+    @State private var live: PHLivePhoto?
     @State private var player: AVPlayer?
+
+    private var url: URL { store.url(for: item) }
 
     var body: some View {
         ZStack {
             switch item.kind {
             case .photo:
-                if let image {
+                if let live {
+                    LivePhotoPlayer(photo: live, isActive: isActive)
+                } else if let image {
                     Image(uiImage: image)
                         .resizable()
                         .scaledToFit()
@@ -590,6 +623,10 @@ private struct GalleryPage: View {
         }
         .onChange(of: isActive) { _, active in
             if !active { player?.pause() }
+        }
+        .task(id: isActive) {
+            // Chỉ mở phim của trang đang xem, trang bên cạnh để ảnh tĩnh cho nhẹ.
+            if isActive, live == nil { live = await LivePhotoLoader.load(item, from: store) }
         }
         .onDisappear {
             player?.pause()
