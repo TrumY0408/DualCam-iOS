@@ -10,9 +10,9 @@ App iOS viết bằng Swift/SwiftUI cho iPhone 16 Pro Max (chạy được trên
 | 2 kiểu ghép | **Ô nhỏ** 3:4 ở góc trên phải (kéo tới sát mọi mép khung, kể cả ra sau các nút, miễn còn lộ một phần để kéo lại; mở lại app vẫn ở chỗ cũ; chạm để đổi camera chính) và **Chia đôi** trên/dưới. Camera trước ở ô nhỏ hoặc chia đôi lấy khung 4:3 đủ góc cảm biến (rộng hơn khung 16:9 khoảng 1,33 lần mỗi chiều); tắt khi bật Lưu riêng |
 | **Quay 4K 60** | Chạm `FHD` ở thanh trên (hoặc nút **4K 60** trong bảng): phiên riêng chỉ dùng camera sau, vì iOS chỉ cho 4K tới 30 fps khi chạy cùng camera trước. Zoom 0,5× → 5× liền mạch cả trong lúc quay, HEVC ~55 Mbps (khoảng 400 MB mỗi phút). Làm đẹp và bộ lọc được dựng đủ 2160×3840; không bật thì ghi thẳng khung gốc của camera |
 | Quay video | Tạm dừng / tiếp tục (video vẫn liền một file), chụp ảnh nhanh khi đang quay, đồng hồ đỏ 00:00:00 |
-| **Làm mịn da** | Chỉ làm mịn vùng da mặt, giữ nét mắt, lông mày, môi; có "giữ cạnh" nên viền mũi, tóc, kính không bị nhoè. Thanh trượt 0–100. Mặc định chỉ bật cho cam trước; cam sau để nguyên cho nét |
+| **Làm mịn da** | Chỉ làm mịn vùng da mặt, giữ nét mắt, lông mày, môi; có "giữ cạnh" nên viền mũi, tóc, kính không bị nhoè. Thanh trượt 0–100. Chỉ làm đẹp **khuôn mặt to nhất**; hiện cả hai camera thì chỉ cam trước, hiện một camera thì camera đó. Mặc định bật cho cam trước; cam sau để nguyên cho nét |
 | **Làm sáng da** | Làm sáng riêng vùng mặt. Thanh trượt 0–100 |
-| **Thon mặt, to mắt, trắng răng** | Bóp nhẹ vùng hàm/má, phóng nhẹ quanh mắt, làm trắng phần sáng trong miệng khi miệng mở. Mỗi camera một mức làm đẹp riêng (chọn Cam trước / Cam sau trong bảng LÀM ĐẸP) |
+| **Thon mặt, to mắt, trắng răng** | Bóp nhẹ vùng hàm/má, phóng nhẹ quanh mắt, làm trắng phần sáng trong miệng khi miệng mở. Mỗi camera nhớ một mức riêng; bảng LÀM ĐẸP chỉnh camera đang được làm đẹp |
 | **Ống kính thật** | Quay kép: từ **1×** trở lên dùng thẳng ống kính chính (nét và mát nhất); dưới 1× thì mở camera có ống góc siêu rộng, từ 5× thì mở cặp ống chính + tele nếu máy cho chạy cùng cam trước, không thì zoom số (đổi ống làm hình khựng khoảng nửa giây; đang quay thì giữ nguyên ống). Zoom tối đa 25× khi chụp, 15× khi quay |
 | **Lấy nét theo khuôn mặt** | Cả hai camera tự lấy nét và chỉnh sáng vào khuôn mặt lớn nhất (khỏi tối mặt khi ngược sáng). Chạm tay để lấy nét chỗ khác thì ưu tiên chỗ chạm 4 giây. Bật/tắt: **NÉT THEO MẶT** |
 | **Lưu riêng từng camera** | Bật **LƯU RIÊNG**: mỗi lần quay lưu 3 video (ghép, camera sau, camera trước), đã làm đẹp (nếu bật), có tiếng — tiện dựng phim sau. Máy nóng hơn và tốn bộ nhớ gấp ~2,5 lần |
@@ -112,7 +112,7 @@ Bố cục giống app Camera của iPhone:
 
 ## Giới hạn hiện tại
 
-- Ảnh 24/48 MP chỉ có khi chụp riêng camera sau; bật CAM TRƯỚC thì iOS giới hạn cỡ ảnh. Ảnh có làm đẹp hoặc bộ lọc vẫn đủ điểm ảnh nhưng không còn phần sáng HDR. Bản 24 MP hoàn chỉnh nằm trong app Ảnh, bản xem lại trong DualCam là bản tạm. Chưa có Live Photo và chế độ Ban đêm (iOS không mở Ban đêm cho app ngoài). Ảnh chụp trong lúc quay video vẫn lấy từ khung video (1080×1920, hoặc 2160×3840 khi quay 4K).
+- Ảnh 24/48 MP chỉ có khi chụp riêng camera sau; bật CAM TRƯỚC thì iOS giới hạn cỡ ảnh. Ảnh có làm đẹp hoặc bộ lọc vẫn đủ điểm ảnh nhưng không còn phần sáng HDR. Bản 24 MP hoàn chỉnh nằm trong app Ảnh, bản xem lại trong DualCam là bản tạm. Chưa có chế độ Ban đêm (iOS không mở cho app ngoài). Ảnh chụp trong lúc quay video vẫn lấy từ khung video (1080×1920, hoặc 2160×3840 khi quay 4K).
 - 4K 60 chỉ có camera sau; bật QUAY KÉP hoặc đổi sang camera trước thì về Full HD. Máy nóng và tốn pin hơn Full HD, nhất là khi bật làm đẹp.
 - App khoá màn hình dọc.
 - Ống 0,5× và 5× thật chỉ có khi máy chạy được camera nhiều ống kính cùng cam trước; nếu không, app dùng ống chính và zoom số.

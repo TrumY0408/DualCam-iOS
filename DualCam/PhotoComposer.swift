@@ -118,9 +118,9 @@ final class PhotoComposer {
         }
 
         let params = s.beauty(for: side)
-        let faces = params.isActive ? self.faces(in: image) : []
-        var result = ColorFilterRenderer.apply(s.colorFilter, to: beauty.apply(to: image, faces: faces, params: params))
-        if !faces.isEmpty || s.colorFilter != .original { hdr = nil }
+        let face = params.isActive ? mainFace(in: image) : nil
+        var result = ColorFilterRenderer.apply(s.colorFilter, to: beauty.apply(to: image, face: face, params: params))
+        if face != nil || s.colorFilter != .original { hdr = nil }
         if upsideDown {
             result = result.oriented(.down)
             hdr = hdr?.oriented(.down)
@@ -129,11 +129,11 @@ final class PhotoComposer {
     }
 
     /// Tìm mặt ngay trên ảnh vừa chụp: khớp hơn là dùng vị trí mặt của màn hình xem trước.
-    private func faces(in image: CIImage) -> [DetectedFace] {
+    private func mainFace(in image: CIImage) -> DetectedFace? {
         let scale = min(1, 1600 / max(image.extent.width, image.extent.height))
         let small = scale < 1 ? FrameProcessor.shrink(image, by: scale, best: false) : image
-        guard let picture = context.createCGImage(small, from: small.extent) else { return [] }
-        return FaceDetector.faces(in: picture)
+        guard let picture = context.createCGImage(small, from: small.extent) else { return nil }
+        return FaceDetector(label: "photo").mainFace(in: picture)
     }
 
     static func turned(_ image: CIImage, by degrees: Int) -> CIImage {

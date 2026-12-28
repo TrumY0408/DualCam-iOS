@@ -90,8 +90,10 @@ struct RenderSettings {
     var faceFocus: Bool = true          // tự lấy nét + đo sáng theo khuôn mặt
     var shape: FrameShape = .video      // khung 9:16 hay 4:3
 
+    /// Hai camera cùng hiện thì chỉ camera trước được làm đẹp, cho nhẹ máy. Hiện một camera thì camera đó.
     func beauty(for side: CameraSide) -> BeautyParams {
-        side == .back ? beautyBack : beautyFront
+        if side == .front { return beautyFront }
+        return dualCapture ? .off : beautyBack
     }
 }
 

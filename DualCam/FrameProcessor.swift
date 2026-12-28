@@ -172,8 +172,9 @@ final class FrameProcessor {
     private func renderFrame(back backBuffer: CVPixelBuffer?, front frontBuffer: CVPixelBuffer?,
                              frontTime: CMTime, time: CMTime, settings s: RenderSettings) {
         let started = CFAbsoluteTimeGetCurrent()
-        backFaces.wantsLandmarks.set(s.beautyBack.isActive)
-        frontFaces.wantsLandmarks.set(s.beautyFront.isActive)
+        let backBeauty = s.beauty(for: .back), frontBeauty = s.beauty(for: .front)
+        backFaces.wantsLandmarks.set(backBeauty.isActive)
+        frontFaces.wantsLandmarks.set(frontBeauty.isActive)
         for (side, buffer) in [(CameraSide.back, backBuffer), (CameraSide.front, frontBuffer)] {
             guard let buffer else { continue }
             let aspect = CGFloat(CVPixelBufferGetWidth(buffer)) / CGFloat(max(1, CVPixelBufferGetHeight(buffer)))
@@ -197,12 +198,12 @@ final class FrameProcessor {
                 && (!lastFrontSaved.isValid || CMTimeCompare(frontTime, lastFrontSaved) > 0)
             var backFile: CameraFrame?
             if showBack, let backBuffer {
-                backFile = cameraFrame(backBuffer, side: .back, faces: backFaceList, beauty: s.beautyBack,
+                backFile = cameraFrame(backBuffer, side: .back, faces: backFaceList, beauty: backBeauty,
                                        filter: s.colorFilter, pool: &backPool)
             }
             var frontFile: CameraFrame?
             if showFront, frontIsNew, let frontBuffer {
-                frontFile = cameraFrame(frontBuffer, side: .front, faces: frontFaceList, beauty: s.beautyFront,
+                frontFile = cameraFrame(frontBuffer, side: .front, faces: frontFaceList, beauty: frontBeauty,
                                         filter: s.colorFilter, pool: &frontPool)
             }
             if let backFile, backFile.wait() {
@@ -220,11 +221,11 @@ final class FrameProcessor {
         } else {
             if showBack, let backBuffer {
                 back = process(cameraImage(backBuffer, side: .back, settings: s), faces: backFaceList,
-                               beauty: s.beautyBack, filter: s.colorFilter)
+                               beauty: backBeauty, filter: s.colorFilter)
             }
             if showFront, let frontBuffer {
                 front = process(cameraImage(frontBuffer, side: .front, settings: s), faces: frontFaceList,
-                                beauty: s.beautyFront, filter: s.colorFilter)
+                                beauty: frontBeauty, filter: s.colorFilter)
             }
         }
 
@@ -232,7 +233,7 @@ final class FrameProcessor {
         let large: CameraFrame?
         if showBack, !showFront, s.shape == .video, let backBuffer,
            fourKActive || (photoRequest != nil && Self.matches(backBuffer, size: Self.fourKSize)) {
-            large = cameraFrame(backBuffer, side: .back, faces: backFaceList, beauty: s.beautyBack,
+            large = cameraFrame(backBuffer, side: .back, faces: backFaceList, beauty: backBeauty,
                                 filter: s.colorFilter, size: Self.fourKSize, pool: &fourKPool)
         } else {
             large = nil
@@ -379,7 +380,7 @@ final class FrameProcessor {
 
     private func process(_ image: CIImage, faces: [DetectedFace], beauty params: BeautyParams,
                          filter: ColorFilter) -> CIImage {
-        let beautified = beauty.apply(to: image, faces: faces, params: params)
+        let beautified = beauty.apply(to: image, face: faces.first(where: \.isMain), params: params)
         return ColorFilterRenderer.apply(filter, to: beautified)
     }
 

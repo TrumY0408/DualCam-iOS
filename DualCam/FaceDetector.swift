@@ -18,6 +18,8 @@ struct DetectedFace {
     var innerLips: CGRect?
     /// true khi khung hình gần nhất không thấy mặt này nhưng vẫn giữ lại vài frame cho khỏi nhấp nháy.
     var isHeld = false
+    /// Khuôn mặt to nhất: mặt duy nhất được tìm mắt, môi và làm đẹp.
+    var isMain = false
 
     init(observation: VNFaceObservation) {
         boundingBox = observation.boundingBox
@@ -99,16 +101,17 @@ final class FaceDetector {
     private func detect(in pixelBuffer: CVPixelBuffer) {
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer, orientation: .up, options: [:])
         guard let found = run(handler, landmarks: wantsLandmarks.get()) else { return }
-        latest.set(tracker.update(with: found))
+        latest.set(found)
     }
 
-    /// Tìm mặt trong một ảnh đứng riêng (ảnh vừa chụp), không bám theo khung trước.
-    static func faces(in image: CGImage) -> [DetectedFace] {
+    /// Khuôn mặt sẽ được làm đẹp trong một ảnh đã chụp, hoặc trong từng khung của một phim (gọi lần lượt để bám theo
+    /// cùng một mặt). Không dùng chung với `submit`.
+    func mainFace(in image: CGImage) -> DetectedFace? {
         let handler = VNImageRequestHandler(cgImage: image, orientation: .up, options: [:])
-        return FaceDetector(label: "photo").run(handler, landmarks: true) ?? []
+        return run(handler, landmarks: true)?.first(where: \.isMain)
     }
 
-    /// nil khi Vision báo lỗi.
+    /// Tìm mọi khuôn mặt; mắt và môi chỉ tìm cho khuôn mặt được làm đẹp. nil khi Vision báo lỗi.
     private func run(_ handler: VNImageRequestHandler, landmarks: Bool) -> [DetectedFace]? {
         do {
             try handler.perform([rectanglesRequest])
@@ -117,15 +120,16 @@ final class FaceDetector {
         }
         var observations = (rectanglesRequest.results ?? []).filter { $0.confidence >= minimumConfidence }
 
-        if landmarks, !observations.isEmpty {
-            landmarksRequest.inputFaceObservations = observations
-            if (try? handler.perform([landmarksRequest])) != nil,
-               let withLandmarks = landmarksRequest.results,
-               !withLandmarks.isEmpty {
-                observations = withLandmarks
+        let main = tracker.mainIndex(in: observations.map(\.boundingBox))
+        if landmarks, let main {
+            landmarksRequest.inputFaceObservations = [observations[main]]
+            if (try? handler.perform([landmarksRequest])) != nil, let detailed = landmarksRequest.results?.first {
+                observations[main] = detailed
             }
         }
-        return observations.map(DetectedFace.init(observation:))
+        var found = observations.map(DetectedFace.init(observation:))
+        if let main { found[main].isMain = true }
+        return tracker.update(with: found)
     }
 }
 
@@ -139,8 +143,22 @@ final class FaceTracker {
 
     /// Số frame giữ lại một khuôn mặt vừa mất dấu (chống nhấp nháy).
     var maxMissedFrames = 6
+    /// Mặt khác phải to hơn mặt đang chọn bấy nhiêu lần (diện tích) thì mới đổi, để làm đẹp không nhảy qua lại giữa
+    /// hai người đứng gần bằng nhau.
+    var switchRatio: CGFloat = 1.3
     private var tracks: [Track] = []
     private var nextID = 1
+
+    /// Trong các khung mặt vừa tìm được, mặt nào được làm đẹp: mặt to nhất, ưu tiên mặt đang chọn. nil khi không có
+    /// mặt nào, hoặc mặt đang chọn chỉ vừa mất dấu (còn giữ chỗ cho nó vài khung).
+    func mainIndex(in boxes: [CGRect]) -> Int? {
+        func area(_ index: Int) -> CGFloat { boxes[index].width * boxes[index].height }
+        guard let largest = boxes.indices.max(by: { area($0) < area($1) }) else { return nil }
+        guard let current = tracks.first(where: \.face.isMain)?.face.boundingBox else { return largest }
+        let scores = boxes.map { Self.matchScore(current, $0) }
+        guard let same = boxes.indices.max(by: { scores[$0] < scores[$1] }), scores[same] > 0.05 else { return nil }
+        return area(largest) > area(same) * switchRatio ? largest : same
+    }
 
     func update(with detections: [DetectedFace]) -> [DetectedFace] {
         var remaining = detections
@@ -174,6 +192,10 @@ final class FaceTracker {
             updated.append(Track(face: face, missed: 0))
         }
 
+        // Đã chọn mặt khác thì mặt cũ đang giữ chỗ thôi không được làm đẹp nữa.
+        if let main = updated.firstIndex(where: { $0.face.isMain && !$0.face.isHeld }) {
+            for index in updated.indices where index != main { updated[index].face.isMain = false }
+        }
         tracks = updated
         return updated.map(\.face)
     }

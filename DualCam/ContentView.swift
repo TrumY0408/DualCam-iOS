@@ -648,12 +648,10 @@ struct BeautyPanel: View {
                 .foregroundStyle(Color.yellow)
             }
 
-            // Mỗi camera một mức làm đẹp riêng.
-            Picker("Camera", selection: $model.beautyTarget) {
-                Text("Cam trước").tag(CameraSide.front)
-                Text("Cam sau").tag(CameraSide.back)
-            }
-            .pickerStyle(.segmented)
+            // Mỗi camera nhớ một mức riêng, nhưng mỗi lúc chỉ một camera được làm đẹp.
+            Text(model.beautyTarget == .front ? "Cam trước · chỉ khuôn mặt to nhất" : "Cam sau · chỉ khuôn mặt to nhất")
+                .font(.footnote)
+                .foregroundStyle(Color.white.opacity(0.7))
 
             SliderRow(icon: "sparkles", title: "Làm mịn da", value: $model.editingBeauty.smoothing)
             SliderRow(icon: "sun.max.fill", title: "Làm sáng da", value: $model.editingBeauty.brightening)

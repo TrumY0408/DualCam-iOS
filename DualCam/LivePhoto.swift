@@ -304,8 +304,8 @@ final class LiveMovieRenderer {
         private let settings: RenderSettings
         private let source: Source
         private let beauty = BeautyFilter()
-        private let tracker = FaceTracker()
-        private var faces: [DetectedFace] = []
+        private let detector = FaceDetector(label: "live")
+        private var face: DetectedFace?
         private(set) var count = 0
 
         init(context: CIContext, settings: RenderSettings, source: Source) {
@@ -323,9 +323,9 @@ final class LiveMovieRenderer {
             let image = PhotoComposer.turned(CIImage(cvPixelBuffer: frame), by: source.turn)
             let params = settings.beauty(for: .back)
             // Mặt đổi chậm so với 30 hình/giây: tìm cách một khung là đủ.
-            if params.isActive, count % 2 == 0 { faces = tracker.update(with: find(in: image)) }
+            if params.isActive, count % 2 == 0 { face = mainFace(in: image) }
             let result = ColorFilterRenderer.apply(settings.colorFilter,
-                                                   to: beauty.apply(to: image, faces: faces, params: params))
+                                                   to: beauty.apply(to: image, face: face, params: params))
             let destination = CIRenderDestination(pixelBuffer: buffer)
             destination.colorSpace = nil
             let area = CGRect(origin: .zero, size: source.size)
@@ -335,11 +335,11 @@ final class LiveMovieRenderer {
             return buffer
         }
 
-        private func find(in image: CIImage) -> [DetectedFace] {
+        private func mainFace(in image: CIImage) -> DetectedFace? {
             let scale = min(1, 960 / max(image.extent.width, image.extent.height))
             let small = scale < 1 ? FrameProcessor.shrink(image, by: scale, best: false) : image
-            guard let picture = context.createCGImage(small, from: small.extent) else { return [] }
-            return FaceDetector.faces(in: picture)
+            guard let picture = context.createCGImage(small, from: small.extent) else { return nil }
+            return detector.mainFace(in: picture)
         }
     }
 }

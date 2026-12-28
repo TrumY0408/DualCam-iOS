@@ -70,8 +70,6 @@ final class CameraModel: ObservableObject {
     @Published var beautyFront = BeautyParams.standard { didSet { pushSettings() } }
     /// Camera sau mặc định không làm đẹp, để hình nét như app Camera.
     @Published var beautyBack = BeautyParams.off { didSet { pushSettings() } }
-    /// Bảng làm đẹp đang chỉnh camera nào.
-    @Published var beautyTarget: CameraSide = .front { didSet { syncCameraButton() } }
     @Published var colorFilter: ColorFilter = .original { didSet { pushSettings() } }
     @Published var layout: CameraLayout = .pip { didSet { pushSettings() } }
     @Published var backIsMain = true {
@@ -268,7 +266,9 @@ final class CameraModel: ObservableObject {
     }
 
     var faceCount: Int { backFaceCount + frontFaceCount }
-    var beautyEnabled: Bool { beautyFront.isActive || beautyBack.isActive }
+    /// Camera được làm đẹp: hai camera cùng hiện thì camera trước, một camera thì camera đó (`RenderSettings.beauty`).
+    var beautyTarget: CameraSide { !dualCapture && backIsMain ? .back : .front }
+    var beautyEnabled: Bool { editingBeauty.isActive }
     var resolutionText: String { "\(resolutionLabel) · \(fps) FPS" }
     /// Cỡ ảnh sẽ lưu ở chế độ ẢNH: bằng ảnh của camera chính.
     var photoText: String {
@@ -289,7 +289,7 @@ final class CameraModel: ObservableObject {
     /// Lưu riêng chỉ có ý nghĩa khi đang quay kép.
     var canSaveSeparate: Bool { supportsDualCapture && dualCapture }
 
-    /// Mức làm đẹp của camera đang chỉnh trong bảng làm đẹp.
+    /// Mức làm đẹp của camera đang được làm đẹp.
     var editingBeauty: BeautyParams {
         get { beautyTarget == .front ? beautyFront : beautyBack }
         set {
@@ -456,14 +456,12 @@ final class CameraModel: ObservableObject {
         dualCapture = look.dual
         backIsMain = look.backIsMain
         isSwappingLook = false
-        aimBeauty()
     }
 
     /// Đổi camera đang hiện. ẢNH: đổi giữa phiên chụp camera sau và phiên hai camera. VIDEO đang ở 4K mà cần camera
     /// trước thì về Full HD.
     private func camerasChanged() {
         guard supportsDualCapture, !isSwappingLook else { return }
-        aimBeauty()
         if mode == .photo {
             switchMode()
         } else if fourK {
@@ -471,12 +469,6 @@ final class CameraModel: ObservableObject {
             showToast("Về Full HD: 4K 60 chỉ quay được bằng riêng camera sau")
             switchMode()
         }
-    }
-
-    /// Bảng làm đẹp chỉnh sẵn camera đang hiện, để kéo thanh là thấy ngay trên hình.
-    private func aimBeauty() {
-        let target: CameraSide = !dualCapture && backIsMain ? .back : .front
-        if beautyTarget != target { beautyTarget = target }
     }
 
     /// Full HD ↔ 4K 60 (chỉ camera sau), khi chưa quay.
@@ -497,7 +489,6 @@ final class CameraModel: ObservableObject {
         dualCapture = !on
         backIsMain = true
         isSwappingLook = false
-        aimBeauty()
         if on { preferredFPS = 60 }
         switchMode()
     }

@@ -802,7 +802,7 @@ final class PipelineTests: XCTestCase {
         let face = DetectedFace(observation: VNFaceObservation(boundingBox: CGRect(x: 0.3, y: 0.4, width: 0.4, height: 0.25)))
         let context = FrameProcessor.makeContext()
         let params = BeautyParams(smoothing: 0.55, brightening: 0.25, slimming: 0.4, eyes: 0.4, teeth: 0.4)
-        let output = BeautyFilter().apply(to: input, faces: [face], params: params)
+        let output = BeautyFilter().apply(to: input, face: face, params: params)
         XCTAssertEqual(output.extent, input.extent)
 
         let before = try XCTUnwrap(context.createCGImage(input, from: input.extent))
@@ -815,6 +815,105 @@ final class PipelineTests: XCTestCase {
         }
         let corner = CGPoint(x: 30, y: 30)
         XCTAssertEqual(pixel(before, at: corner), pixel(after, at: corner), "ngoai khuon mat phai giu nguyen")
+    }
+
+    /// Mặt thiếu mắt, mày, môi hay miệng ngậm vẫn dùng đúng một chuỗi bộ lọc: đổi chuỗi là GPU phải biên dịch lại.
+    func testBeautyKeepsOneFilterChain() throws {
+        let input = CIImage(cvPixelBuffer: try makeCameraBuffer(top: .skin, bottom: .skin))
+        func part(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> CGRect { CGRect(x: x, y: y, width: w, height: h) }
+        var full = DetectedFace(observation: VNFaceObservation(boundingBox: part(0.3, 0.4, 0.4, 0.25)))
+        full.leftEye = part(0.38, 0.54, 0.08, 0.015)
+        full.rightEye = part(0.54, 0.54, 0.08, 0.015)
+        full.leftBrow = part(0.37, 0.57, 0.10, 0.012)
+        full.rightBrow = part(0.53, 0.57, 0.10, 0.012)
+        full.lips = part(0.42, 0.45, 0.16, 0.03)
+        full.innerLips = part(0.44, 0.455, 0.12, 0.02)
+        var turned = full
+        turned.rightEye = nil
+        turned.rightBrow = nil
+        var closed = full
+        closed.innerLips = part(0.44, 0.465, 0.12, 0.001)
+        let bare = DetectedFace(observation: VNFaceObservation(boundingBox: full.boundingBox))
+
+        func names(_ image: CIImage) -> [String] {
+            // Chỉ giữ tên từng bước, bỏ mọi con số (vị trí, cỡ, địa chỉ bộ nhớ).
+            image.debugDescription.replacingOccurrences(of: "0x[0-9a-f]+|[-+0-9.]+(e[-+]?[0-9]+)?", with: "", options: .regularExpression)
+                .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
+        }
+        let everything = BeautyParams(smoothing: 0.55, brightening: 0.25, slimming: 0.4, eyes: 0.4, teeth: 0.4)
+        for params in [BeautyParams.standard, everything] {
+            let expected = names(BeautyFilter().apply(to: input, face: full, params: params))
+            XCTAssertGreaterThan(expected.count, 20, "\(expected)")
+            for (label, face) in [("nghieng", turned), ("ngam mieng", closed), ("chi co khung mat", bare)] {
+                XCTAssertEqual(names(BeautyFilter().apply(to: input, face: face, params: params)), expected, label)
+            }
+        }
+        let same = BeautyFilter().apply(to: input, face: nil, params: everything)
+        XCTAssertEqual(names(same), names(input), "khong co mat thi hinh giu nguyen")
+    }
+
+    /// Đông người: chỉ mặt to nhất được làm đẹp, không nhảy qua lại giữa hai mặt gần bằng nhau.
+    func testOnlyLargestFaceIsBeautified() throws {
+        let tracker = FaceTracker()
+        func step(_ boxes: [CGRect]) -> [DetectedFace] {
+            var found = boxes.map { DetectedFace(observation: VNFaceObservation(boundingBox: $0)) }
+            if let main = tracker.mainIndex(in: boxes) { found[main].isMain = true }
+            let faces = tracker.update(with: found)
+            XCTAssertLessThanOrEqual(faces.filter(\.isMain).count, 1, "khong bao gio lam dep hai mat")
+            return faces
+        }
+        func mainX(_ faces: [DetectedFace]) -> CGFloat? { faces.first(where: \.isMain).map(\.boundingBox.midX) }
+        func face(_ x: CGFloat, _ size: CGFloat) -> CGRect { CGRect(x: x - size / 2, y: 0.5, width: size, height: size) }
+
+        XCTAssertTrue(step([]).isEmpty)
+        // Ba mặt: chọn mặt to nhất, thứ tự tìm thấy không quan trọng.
+        let first = step([face(0.2, 0.08), face(0.5, 0.20), face(0.8, 0.10)])
+        XCTAssertEqual(first.count, 3, "van dem va ve khung du moi mat")
+        XCTAssertEqual(try XCTUnwrap(mainX(first)), 0.5, accuracy: 0.01)
+        // Mặt khác nhỉnh hơn một chút: vẫn giữ mặt cũ.
+        for _ in 0..<5 {
+            XCTAssertEqual(try XCTUnwrap(mainX(step([face(0.8, 0.21), face(0.5, 0.20)]))), 0.5, accuracy: 0.01)
+        }
+        // Mặt đang chọn lỡ mất dấu một nhịp: giữ chỗ cho nó, không nhảy sang người khác.
+        XCTAssertEqual(try XCTUnwrap(mainX(step([face(0.8, 0.21)]))), 0.5, accuracy: 0.01)
+        XCTAssertEqual(try XCTUnwrap(mainX(step([face(0.8, 0.21), face(0.5, 0.20)]))), 0.5, accuracy: 0.01)
+        // Mặt khác to hơn hẳn: đổi sang mặt đó.
+        XCTAssertEqual(try XCTUnwrap(mainX(step([face(0.8, 0.30), face(0.5, 0.20)]))), 0.8, accuracy: 0.01)
+        // Người đó đi hẳn: một lát sau chuyển sang người còn lại.
+        var last: [DetectedFace] = []
+        for _ in 0..<10 { last = step([face(0.5, 0.20)]) }
+        XCTAssertEqual(try XCTUnwrap(mainX(last)), 0.5, accuracy: 0.01)
+        for _ in 0..<10 { last = step([]) }
+        XCTAssertTrue(last.isEmpty)
+    }
+
+    /// Hai camera cùng hiện thì chỉ camera trước làm đẹp; hiện một camera thì camera đó.
+    @MainActor
+    func testBeautyFollowsShownCamera() {
+        var settings = RenderSettings()
+        settings.beautyBack = .standard
+        for backIsMain in [true, false] {
+            settings.backIsMain = backIsMain
+            settings.dualCapture = true
+            XCTAssertFalse(settings.beauty(for: .back).isActive, "quay kep khong lam dep camera sau")
+            XCTAssertTrue(settings.beauty(for: .front).isActive)
+        }
+        settings.dualCapture = false
+        XCTAssertTrue(settings.beauty(for: .back).isActive, "quay rieng camera sau van lam dep duoc")
+
+        let model = CameraModel()
+        guard model.supportsDualCapture else { return }
+        XCTAssertEqual(model.beautyTarget, .front)
+        XCTAssertTrue(model.beautyEnabled)
+        model.beautyBack = .standard
+        model.beautyFront = .off
+        XCTAssertFalse(model.beautyEnabled, "nut LAM DEP chi sang khi dang lam dep that")
+        model.dualCapture = false
+        XCTAssertEqual(model.beautyTarget, .back)
+        XCTAssertTrue(model.beautyEnabled)
+        model.backIsMain = false
+        XCTAssertEqual(model.beautyTarget, .front)
+        XCTAssertFalse(model.beautyEnabled)
     }
 
     // MARK: - Quay và chụp với hình giả
