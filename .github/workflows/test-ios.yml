@@ -14,9 +14,12 @@ on:
       repeat:
         description: "Chạy lặp lại bao nhiêu lần, để soi bài lúc đạt lúc trượt (bỏ trống = một lần)"
         default: ""
+      soi:
+        description: "Điền 1 để cứ 15 giây ghi lại app đang đứng ở đâu (tìm chỗ kẹt; file dualcam-soi-*.txt trong giao-dien)"
+        default: ""
 
 concurrency:
-  group: kiem-thu-${{ github.ref }}-${{ inputs.only }}-${{ inputs.part }}
+  group: kiem-thu-${{ github.ref }}-${{ inputs.only }}-${{ inputs.part }}-${{ inputs.soi }}
   cancel-in-progress: true
 
 jobs:
@@ -76,8 +79,15 @@ jobs:
           ONLY: ${{ inputs.only }}
           PART: ${{ inputs.part }}
           REPEAT: ${{ inputs.repeat }}
+          SOI: ${{ inputs.soi }}
         run: |
           set -o pipefail
+          if [ -n "$SOI" ]; then
+            ( while sleep 15; do
+                P=$(pgrep -f 'DualCam.app/DualCam' | head -1 || true)
+                if [ -n "$P" ]; then sample "$P" 1 -mayDie -file "/tmp/dualcam-soi-$(date -u +%H%M%S).txt" > /dev/null 2>&1 || true; fi
+              done ) &
+          fi
           CHON=()
           if [ -n "$PART" ]; then
             while read -r TEN; do CHON+=("-only-testing:DualCamTests/PipelineTests/$TEN"); done < <(
@@ -97,6 +107,7 @@ jobs:
         run: |
           mkdir -p giao-dien
           cp /tmp/dualcam-*.png giao-dien/ || true
+          cp /tmp/dualcam-soi-*.txt giao-dien/ 2> /dev/null || true
 
       - uses: actions/upload-artifact@v4
         if: always()
