@@ -158,12 +158,13 @@ final class BeautyFilter {
         }
         if eyes > 0.001 {
             for eye in shape.eyes {
-                // Không thấy mắt thì phóng ở giữa mặt với mức nhỏ tới không nhìn ra.
+                // Không thấy mắt thì phóng ở giữa mặt, lệch chưa tới nửa điểm ảnh. Nhỏ hơn nữa thì Core Image bỏ hẳn
+                // bước này, chuỗi lại đổi.
                 let spot = eye ?? CGRect(x: shape.box.midX, y: shape.box.midY, width: 0, height: 0)
                 output = output.applyingFilter("CIBumpDistortion", parameters: [
                     kCIInputCenterKey: CIVector(x: spot.midX, y: spot.midY),
                     kCIInputRadiusKey: max(spot.width * 1.5, shape.box.width * 0.12),
-                    kCIInputScaleKey: eye == nil ? 0.0001 : 0.32 * eyes
+                    kCIInputScaleKey: eye == nil ? 0.01 : 0.32 * eyes
                 ])
             }
         }

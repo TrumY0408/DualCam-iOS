@@ -836,8 +836,8 @@ final class PipelineTests: XCTestCase {
         let bare = DetectedFace(observation: VNFaceObservation(boundingBox: full.boundingBox))
 
         func names(_ image: CIImage) -> [String] {
-            // Chỉ giữ tên từng bước, bỏ mọi con số (vị trí, cỡ, địa chỉ bộ nhớ).
-            image.debugDescription.replacingOccurrences(of: "0x[0-9a-f]+|[-+0-9.]+(e[-+]?[0-9]+)?", with: "", options: .regularExpression)
+            // Chỉ giữ tên từng bước, bỏ mọi con số (vị trí, cỡ, địa chỉ bộ nhớ) và mã tính từ các con số đó.
+            image.debugDescription.replacingOccurrences(of: "recipe=\\S*|0x[0-9a-f]+|[-+0-9.]+(e[-+]?[0-9]+)?", with: "", options: .regularExpression)
                 .components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }
         }
         let everything = BeautyParams(smoothing: 0.55, brightening: 0.25, slimming: 0.4, eyes: 0.4, teeth: 0.4)
