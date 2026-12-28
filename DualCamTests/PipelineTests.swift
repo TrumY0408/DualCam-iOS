@@ -22,46 +22,20 @@ final class PipelineTests: XCTestCase {
     // MARK: - Các bài kiểm tra
 
     func testRecordsPlayableVideoInRightOrientation() async throws {
-        let files = try await record(frames: 45, separate: false)
+        let files = try await record(frames: 45)
         let url = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
-        XCTAssertNil(files.back)
-        XCTAssertNil(files.front)
         try await checkVideo(url, minimumDuration: 1)
         let image = try await frame(of: url)
         assertComposite(image, "video")
     }
 
-    func testRecordsThreeVideosWhenSavingSeparately() async throws {
-        let files = try await record(frames: 45, separate: true)
-        let main = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
-        let back = try XCTUnwrap(files.back)
-        let front = try XCTUnwrap(files.front)
-        for url in [main, back, front] { try await checkVideo(url, minimumDuration: 1) }
-        let mainImage = try await frame(of: main)
-        assertComposite(mainImage, "video ghep khi luu rieng")
-        let backImage = try await frame(of: back)
-        assertColor(backImage, at: CGPoint(x: 540, y: 200), is: .red, "cam sau, phia tren")
-        assertColor(backImage, at: CGPoint(x: 540, y: 1750), is: .blue, "cam sau, phia duoi")
-        let frontImage = try await frame(of: front)
-        assertColor(frontImage, at: CGPoint(x: 540, y: 960), is: .green, "cam truoc")
-    }
-
     /// Camera sau lấy hình 4K để nét hơn: video ra vẫn đúng Full HD, đúng màu, đúng chỗ.
     func testLargerBackCameraIsShrunkToFullHD() async throws {
-        let files = try await record(frames: 45, separate: true, backScale: 2)
+        let files = try await record(frames: 45, backScale: 2)
         let main = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
-        let back = try XCTUnwrap(files.back)
-        for url in [main, back] { try await checkVideo(url, minimumDuration: 1) }
-        let mainImage = try await frame(of: main)
-        assertComposite(mainImage, "lay hinh 4K")
-        let backImage = try await frame(of: back)
-        assertColor(backImage, at: CGPoint(x: 540, y: 200), is: .red, "cam sau 4K, phia tren")
-        assertColor(backImage, at: CGPoint(x: 540, y: 1750), is: .blue, "cam sau 4K, phia duoi")
-        let single = try await record(frames: 45, separate: false, backScale: 2)
-        let singleMain = try XCTUnwrap(single.main, "khong co video: \(single.problem ?? "?")")
-        try await checkVideo(singleMain, minimumDuration: 1)
-        let singleImage = try await frame(of: singleMain)
-        assertComposite(singleImage, "lay hinh 4K, khong luu rieng")
+        try await checkVideo(main, minimumDuration: 1)
+        let image = try await frame(of: main)
+        assertComposite(image, "lay hinh 4K")
     }
 
     /// Quay 4K bằng riêng camera sau: file phải đủ 2160x3840, đúng màu và chiều, kể cả khi lọc màu. Chụp nhanh lúc đó
@@ -71,7 +45,7 @@ final class PipelineTests: XCTestCase {
         settings.dualCapture = false
         for filter in [ColorFilter.original, .warm] {
             settings.colorFilter = filter
-            let files = try await record(frames: 45, separate: false, settings: settings, backScale: 2, fourK: true)
+            let files = try await record(frames: 45, settings: settings, backScale: 2, fourK: true)
             let main = try XCTUnwrap(files.main, "khong co video 4K: \(files.problem ?? "?")")
             try await checkVideo(main, minimumDuration: 1, size: CGSize(width: 2160, height: 3840))
             let image = try await frame(of: main)
@@ -89,7 +63,7 @@ final class PipelineTests: XCTestCase {
 
     /// Lấy hình cao hơn Full HD khi máy kham được, nóng quá thì lùi về Full HD nét.
     func testPrefersLargerBackCameraOnlyWhenCool() {
-        let plans = CapturePlan.wanted(frontSmall: true, backSmall: false, separate: false, highRate: true, largerHeights: [2160])
+        let plans = CapturePlan.wanted(frontSmall: true, backSmall: false, highRate: true, largerHeights: [2160])
         XCTAssertEqual(plans.map(\.backHeight), [2160, 1080])
         XCTAssertTrue(plans.allSatisfy(\.backSharp))
         let measured = CapturePlan.toMeasure(highRate: true, largerHeights: [2160])
@@ -98,50 +72,50 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(CapturePlan.best(of: plans, costs: [plans[0]: cool, plans[1]: cool])?.backHeight, 2160)
         XCTAssertEqual(CapturePlan.best(of: plans, costs: [plans[0]: hot, plans[1]: cool])?.backHeight, 1080)
         // Camera sau ở ô nhỏ thì không cần lấy hình lớn.
-        XCTAssertTrue(CapturePlan.wanted(frontSmall: false, backSmall: true, separate: true, highRate: true, largerHeights: [2160])
+        XCTAssertTrue(CapturePlan.wanted(frontSmall: false, backSmall: true, highRate: true, largerHeights: [2160])
             .allSatisfy { $0.backHeight == 1080 })
     }
 
-    /// Có lọc màu / làm đẹp thì file riêng phải dựng lại từng khung: màu và chiều vẫn phải đúng.
-    func testSeparateVideosKeepColorsWhenProcessed() async throws {
+    /// Lọc màu lúc quay kép: màu và chiều vẫn phải đúng.
+    func testVideoKeepsColorsWhenFiltered() async throws {
         var settings = RenderSettings()
         settings.colorFilter = .warm
-        let files = try await record(frames: 45, separate: true, settings: settings)
+        let files = try await record(frames: 45, settings: settings)
         let main = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
-        let back = try XCTUnwrap(files.back)
-        let front = try XCTUnwrap(files.front)
-        for url in [main, back, front] { try await checkVideo(url, minimumDuration: 1) }
-        let mainImage = try await frame(of: main)
-        assertComposite(mainImage, "video ghep co loc mau")
-        let backImage = try await frame(of: back)
-        assertColor(backImage, at: CGPoint(x: 540, y: 200), is: .red, "cam sau co loc mau, phia tren")
-        assertColor(backImage, at: CGPoint(x: 540, y: 1750), is: .blue, "cam sau co loc mau, phia duoi")
-        let frontImage = try await frame(of: front)
-        assertColor(frontImage, at: CGPoint(x: 540, y: 960), is: .green, "cam truoc co loc mau")
+        try await checkVideo(main, minimumDuration: 1)
+        let image = try await frame(of: main)
+        assertComposite(image, "video ghep co loc mau")
     }
 
-    /// Khung gốc của camera và khung dựng lại phải cùng màu, nếu không file riêng sẽ chớp màu mỗi khi
-    /// có mặt người đi vào.
-    func testSeparateVideoColorMatchesComposite() async throws {
-        let files = try await record(frames: 45, separate: true)
-        let mainImage = try await frame(of: XCTUnwrap(files.main))
-        let backImage = try await frame(of: XCTUnwrap(files.back))
+    /// Quay 4K: khung gốc của camera và khung app dựng lại phải cùng màu, nếu không video sẽ chớp màu mỗi khi có mặt
+    /// người đi vào (lúc đó mới phải làm đẹp).
+    func testFourKColorMatchesRenderedVideo() async throws {
+        var settings = RenderSettings()
+        settings.dualCapture = false
+        let rendered = try await record(frames: 45, settings: settings, backScale: 2)
+        let original = try await record(frames: 45, settings: settings, backScale: 2, fourK: true)
+        let small = try await frame(of: XCTUnwrap(rendered.main)), large = try await frame(of: XCTUnwrap(original.main))
         for y in [100.0, 1800.0] {
-            let a = pixel(mainImage, at: CGPoint(x: 200, y: y)), b = pixel(backImage, at: CGPoint(x: 200, y: y))
-            for (x, z) in zip(a, b) { XCTAssertLessThanOrEqual(abs(x - z), 12, "lech mau: ghep \(a), rieng \(b)") }
+            let a = pixel(small, at: CGPoint(x: 200, y: y)), b = pixel(large, at: CGPoint(x: 400, y: y * 2))
+            for (x, z) in zip(a, b) { XCTAssertLessThanOrEqual(abs(x - z), 12, "lech mau: dung lai \(a), goc \(b)") }
         }
     }
 
     /// Màn hình xem lại dạng ô: dựng thật rồi chụp lại để xem bằng mắt.
     @MainActor
     func testGalleryGridSnapshot() async throws {
-        let files = try await record(frames: 45, separate: true)
+        let files = try await record(frames: 45)
+        let video = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
         let photo = try await takePhoto()
         let store = CaptureStore()
         for _ in 0..<5 { XCTAssertNotNil(store.addPhoto(data: photo, assetID: "thu")) }
-        XCTAssertNotNil(store.addVideo(movingFrom: try XCTUnwrap(files.front), assetID: "thu", label: "Camera trước"))
-        XCTAssertNotNil(store.addVideo(movingFrom: try XCTUnwrap(files.back), assetID: "thu", label: "Camera sau"))
-        XCTAssertNotNil(store.addVideo(movingFrom: try XCTUnwrap(files.main), assetID: nil, label: nil))
+        // Video lưu riêng từng camera bằng bản app cũ vẫn nằm trong máy, vẫn phải xem lại được.
+        for label in ["Camera trước", "Camera sau"] {
+            let copy = video.deletingLastPathComponent().appendingPathComponent(UUID().uuidString).appendingPathExtension("mov")
+            try FileManager.default.copyItem(at: video, to: copy)
+            XCTAssertNotNil(store.addVideo(movingFrom: copy, assetID: "thu", label: label))
+        }
+        XCTAssertNotNil(store.addVideo(movingFrom: video, assetID: nil, label: nil))
         defer { store.remove(store.items) }
         XCTAssertEqual(store.items.count, 8)
 
@@ -167,9 +141,9 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(results[0].lowestFPS, 30)
         XCTAssertEqual(results[0].dropped, 3)
         XCTAssertEqual(results[0].heat, "Nóng")
-        XCTAssertTrue(results[3].logLine.contains("luu rieng + chong rung: tb=45.0 thap=30.0 bo=3"), results[3].logLine)
+        XCTAssertTrue(results[1].logLine.contains("quay thuong: tb=45.0 thap=30.0 bo=3"), results[1].logLine)
 
-        _ = try await snapshot(SelfTestView(state: .running(name: "Lưu riêng", index: 3, count: 4, remaining: 118),
+        _ = try await snapshot(SelfTestView(state: .running(name: "Quay thường", index: 2, count: 2, remaining: 118),
                                             onCancel: {}, onClose: {}), name: "dang-do", wait: 1)
         _ = try await snapshot(SelfTestView(state: .finished(results), onCancel: {}, onClose: {}), name: "ket-qua", wait: 1)
         let model = CameraModel()
@@ -261,7 +235,7 @@ final class PipelineTests: XCTestCase {
         settings.beautyFront = .off
         let busy = BusyLoad(threads: [.utility])
         defer { busy.stop() }
-        let files = try await record(frames: 20, separate: false, settings: settings, stress: scene)
+        let files = try await record(frames: 20, settings: settings, stress: scene)
         let url = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
         try await checkVideo(url, minimumDuration: 0.4)
         let image = try await frame(of: url)
@@ -382,7 +356,7 @@ final class PipelineTests: XCTestCase {
     }
 
     func testPauseIsRemovedFromVideo() async throws {
-        let files = try await record(frames: 90, separate: false, pauseBetween: 30..<60)
+        let files = try await record(frames: 90, pauseBetween: 30..<60)
         let url = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
         let duration = try await AVURLAsset(url: url).load(.duration).seconds
         XCTAssertGreaterThan(duration, 1.2)
@@ -390,7 +364,7 @@ final class PipelineTests: XCTestCase {
     }
 
     func testStoppingWithoutFramesReportsReason() async throws {
-        let files = try await record(frames: 0, separate: false)
+        let files = try await record(frames: 0)
         XCTAssertNil(files.main)
         XCTAssertNotNil(files.problem)
     }
@@ -627,7 +601,7 @@ final class PipelineTests: XCTestCase {
     /// Ảnh và video vừa tạo phải vào được ứng dụng Ảnh thật của máy giả lập.
     func testSavesToPhotosApp() async throws {
         try XCTSkipUnless(PhotoLibrary.canAdd, "may gia lap chua duoc cap quyen Anh")
-        let files = try await record(frames: 45, separate: false)
+        let files = try await record(frames: 45)
         let video = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
         let videoResult = await PhotoLibrary.save(video, kind: .video)
         XCTAssertNotNil(videoResult.assetID, "luu video: \(videoResult)")
@@ -651,7 +625,7 @@ final class PipelineTests: XCTestCase {
     func testEditedLivePhotoStaysLive() async throws {
         var camera = RenderSettings()
         camera.dualCapture = false
-        let files = try await record(frames: 45, separate: false, settings: camera)
+        let files = try await record(frames: 45, settings: camera)
         let movie = LiveMovie(url: try XCTUnwrap(files.main, "khong co phim: \(files.problem ?? "?")"),
                               stillTime: CMTime(value: 21, timescale: 30))
         let original = try makePhoto(width: 1512, height: 2016, top: .red, bottom: .blue)
@@ -786,29 +760,29 @@ final class PipelineTests: XCTestCase {
         XCTAssertNil(megapixels(.main, 1, from: []))
     }
 
-    /// Camera ở khung lớn không bao giờ bị làm mềm; lưu riêng thì cả hai cùng nét nếu máy kham được.
+    /// Camera ở khung lớn không bao giờ bị làm mềm; chia đôi thì cả hai cùng nét nếu máy kham được.
     func testMainCameraAlwaysSharp() {
-        for frontSmall in [false, true] {
-            for separate in [false, true] {
-                for highRate in [false, true] {
-                    let backMain = CapturePlan.wanted(frontSmall: frontSmall, backSmall: false, separate: separate, highRate: highRate)
-                    XCTAssertTrue(backMain.allSatisfy(\.backSharp))
-                    XCTAssertTrue(backMain.allSatisfy(CapturePlan.all.contains))
-                    if separate { XCTAssertTrue(backMain[0].frontSharp) }
-                }
-                let frontMain = CapturePlan.wanted(frontSmall: false, backSmall: true, separate: separate, highRate: true)
-                XCTAssertTrue(frontMain.allSatisfy(\.frontSharp))
-                XCTAssertTrue(frontMain.allSatisfy(CapturePlan.all.contains))
+        for highRate in [false, true] {
+            let measured = CapturePlan.toMeasure(highRate: highRate, largerHeights: [])
+            for frontSmall in [false, true] {
+                let backMain = CapturePlan.wanted(frontSmall: frontSmall, backSmall: false, highRate: highRate)
+                XCTAssertTrue(backMain.allSatisfy(\.backSharp))
+                XCTAssertTrue(backMain.allSatisfy(measured.contains))
+                if !frontSmall { XCTAssertTrue(backMain[0].frontSharp) }
             }
+            let frontMain = CapturePlan.wanted(frontSmall: false, backSmall: true, highRate: highRate)
+            XCTAssertTrue(frontMain.allSatisfy(\.frontSharp))
+            XCTAssertTrue(frontMain.allSatisfy(measured.contains))
         }
-        let separate = CapturePlan.wanted(frontSmall: true, backSmall: false, separate: true, highRate: true)
+        let split = CapturePlan.wanted(frontSmall: false, backSmall: false, highRate: true)
+        XCTAssertEqual(split.count, 2)
         let cool = CapturePlan.Cost(hardware: 0.75, pressure: 0.9)
         let hot = CapturePlan.Cost(hardware: 0.8, pressure: 1.9)
         let impossible = CapturePlan.Cost(hardware: 1.2, pressure: 0.5)
-        XCTAssertEqual(CapturePlan.best(of: separate, costs: [separate[0]: cool, separate[1]: cool]), separate[0])
-        XCTAssertEqual(CapturePlan.best(of: separate, costs: [separate[0]: hot, separate[1]: cool]), separate[1])
-        XCTAssertEqual(CapturePlan.best(of: separate, costs: [separate[0]: impossible, separate[1]: hot]), separate[1])
-        XCTAssertNil(CapturePlan.best(of: separate, costs: [separate[0]: impossible]))
+        XCTAssertEqual(CapturePlan.best(of: split, costs: [split[0]: cool, split[1]: cool]), split[0])
+        XCTAssertEqual(CapturePlan.best(of: split, costs: [split[0]: hot, split[1]: cool]), split[1])
+        XCTAssertEqual(CapturePlan.best(of: split, costs: [split[0]: impossible, split[1]: hot]), split[1])
+        XCTAssertNil(CapturePlan.best(of: split, costs: [split[0]: impossible]))
     }
 
     /// Các mục trên nút Camera Control đi theo những gì chỉnh trên màn hình.
@@ -875,7 +849,7 @@ final class PipelineTests: XCTestCase {
     @MainActor
     func testRecoversInterruptedRecording() async throws {
         for url in CaptureStore.interruptedRecordings() { try FileManager.default.removeItem(at: url) }
-        let files = try await record(frames: 45, separate: false)
+        let files = try await record(frames: 45)
         let video = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
         let broken = FileManager.default.temporaryDirectory
             .appendingPathComponent(MovieRecorder.filePrefix + UUID().uuidString).appendingPathExtension("mov")
@@ -1020,7 +994,7 @@ final class PipelineTests: XCTestCase {
         FrameProcessor(ciContext: FrameProcessor.makeContext(), preview: PreviewRenderer(), queue: queue)
     }
 
-    private func record(frames: Int, separate: Bool, pauseBetween: Range<Int>? = nil,
+    private func record(frames: Int, pauseBetween: Range<Int>? = nil,
                         settings: RenderSettings = RenderSettings(), backScale: Int = 1,
                         fourK: Bool = false, stress: StressScene? = nil) async throws -> RecordedFiles {
         let processor = makeProcessor()
@@ -1035,7 +1009,7 @@ final class PipelineTests: XCTestCase {
             AVEncoderBitRateKey: 96_000
         ]
         let startError: Error? = await withCheckedContinuation { continuation in
-            processor.startRecording(audioSettings: audio, fps: 30, separate: separate, frontFPS: 30, fourK: fourK) {
+            processor.startRecording(audioSettings: audio, fps: 30, fourK: fourK) {
                 continuation.resume(returning: $0)
             }
         }

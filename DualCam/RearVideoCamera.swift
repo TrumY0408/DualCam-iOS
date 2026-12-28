@@ -34,6 +34,7 @@ final class RearVideoCamera {
         func score(_ format: AVCaptureDevice.Format) -> Int {
             var value = 0
             if !format.isVideoBinned { value += 8 }
+            // App không chống rung; điểm này chỉ để vẫn chọn đúng loại định dạng đã dùng từ bản 2.2.
             if format.isVideoStabilizationModeSupported(.standard) { value += 4 }
             if maxFPS(format) <= 60 { value += 2 }       // tránh loại quay chậm, tốn tài nguyên
             if CMFormatDescriptionGetMediaSubType(format.formatDescription) == fullRange { value += 1 }

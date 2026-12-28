@@ -15,29 +15,25 @@ struct SelfTestStep {
     /// Tên không dấu cho nhật ký (đọc qua cáp không bị lỗi phông).
     let key: String
     let records: Bool
-    let separate: Bool
-    let stabilized: Bool
     let seconds: Int
     /// nil = quay cảnh thật trước ống kính.
     var stress: StressLoad?
 
-    /// Nhẹ trước, nặng sau: xem trước, quay thường, thêm Lưu riêng, rồi thêm cả Chống rung.
+    /// Nhẹ trước, nặng sau: xem trước, rồi quay đủ lâu để máy kịp ấm lên.
     static let all = [
-        SelfTestStep(name: "Chỉ xem trước", key: "xem truoc", records: false, separate: false, stabilized: false, seconds: 20),
-        SelfTestStep(name: "Quay thường", key: "quay thuong", records: true, separate: false, stabilized: false, seconds: 60),
-        SelfTestStep(name: "Lưu riêng", key: "luu rieng", records: true, separate: true, stabilized: false, seconds: 60),
-        SelfTestStep(name: "Lưu riêng + Chống rung", key: "luu rieng + chong rung", records: true, separate: true, stabilized: true, seconds: 60)
+        SelfTestStep(name: "Chỉ xem trước", key: "xem truoc", records: false, seconds: 20),
+        SelfTestStep(name: "Quay thường", key: "quay thuong", records: true, seconds: 120)
     ]
 
     /// Kiểu concert: chặng đầu làm mốc, chặng tắt làm đẹp để biết khựng có phải do làm đẹp không, chặng cuối nặng nhất.
     static let concert = [
-        SelfTestStep(name: "Một người, đèn chớp", key: "concert 1 nguoi", records: true, separate: false, stabilized: false,
+        SelfTestStep(name: "Một người, đèn chớp", key: "concert 1 nguoi", records: true,
                      seconds: 30, stress: StressLoad(front: 1...1, back: 0...0, beauty: true, busy: false)),
-        SelfTestStep(name: "Đông người", key: "concert dong nguoi", records: true, separate: false, stabilized: false,
+        SelfTestStep(name: "Đông người", key: "concert dong nguoi", records: true,
                      seconds: 60, stress: StressLoad(front: 1...12, back: 6...25, beauty: true, busy: false)),
-        SelfTestStep(name: "Đông người, tắt làm đẹp", key: "concert tat lam dep", records: true, separate: false, stabilized: false,
+        SelfTestStep(name: "Đông người, tắt làm đẹp", key: "concert tat lam dep", records: true,
                      seconds: 45, stress: StressLoad(front: 1...12, back: 6...25, beauty: false, busy: false)),
-        SelfTestStep(name: "Đông người, máy bận và nóng", key: "concert may ban", records: true, separate: false, stabilized: false,
+        SelfTestStep(name: "Đông người, máy bận và nóng", key: "concert may ban", records: true,
                      seconds: 90, stress: StressLoad(front: 1...12, back: 6...25, beauty: true, busy: true))
     ]
 }

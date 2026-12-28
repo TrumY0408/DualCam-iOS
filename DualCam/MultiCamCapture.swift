@@ -93,8 +93,6 @@ final class MultiCamCapture: NSObject {
     private(set) var activeFPS = 30
     /// Các mức zoom của camera sau (tính cả ống góc rộng / tele khi máy có).
     private(set) var lens = LensInfo()
-    /// Số khung/giây của camera trước (để ghi file riêng).
-    var frontFrameRate: Int { wantedFrontFPS }
 
     /// Cỡ ảnh chụp được của từng camera (triệu điểm ảnh). Rỗng khi không chụp được ảnh thật.
     private(set) var photoMegapixels: [CameraSide: Int] = [:] {
@@ -110,8 +108,6 @@ final class MultiCamCapture: NSObject {
     var onFourKLost: (() -> Void)?
     /// Gọi khi camera hỏng lúc đang bật Live Photo nên đã tắt nó.
     var onLiveLost: (() -> Void)?
-    /// Gọi khi chống rung không bật được cùng cấu hình hiện tại.
-    var onStabilizationRejected: (() -> Void)?
     /// Gọi khi zoom bằng nút Camera Control của iPhone 16.
     var onSystemZoomChange: ((CGFloat) -> Void)?
     /// Gọi khi chỉnh sáng bằng nút Camera Control.
@@ -127,8 +123,6 @@ final class MultiCamCapture: NSObject {
     /// Camera trước đang ở ô nhỏ: 30 khung/giây là đủ, máy mát hơn nhiều.
     private var frontIsSmall = true
     private var backIsSmall = false
-    /// Đang bật Lưu riêng: cả hai camera đều cần nét.
-    private var savesSeparately = false
     /// Camera trước không chiếm cả khung: lấy khung 4:3 đủ góc cảm biến (16:9 bị cắt mất một phần tư bề ngang).
     private var frontIsWide = true
     /// Giá trị `frontIsWide` lúc đặt định dạng lần cuối, và lúc đang đo tải (đo bằng khung 16:9 cho chắc).
@@ -157,7 +151,6 @@ final class MultiCamCapture: NSObject {
     private var lastFacePoint: [CameraSide: CGPoint] = [:]
     private var manualFocusUntil: [CameraSide: Date] = [:]
     private var torchOn = false
-    private var stabilizationOn = true
     private var pressureObservers: [NSKeyValueObservation] = []
     private var runtimeErrorObserver: NSObjectProtocol?
     private var interruptionObserver: NSObjectProtocol?
@@ -573,16 +566,14 @@ final class MultiCamCapture: NSObject {
         }
     }
 
-    /// Camera nào đang ở ô nhỏ, và có lưu riêng không. Camera ở khung lớn luôn chạy nét đủ chi tiết;
-    /// camera ở ô nhỏ chạy chế độ mát hơn.
-    func setRoles(frontSmall: Bool, backSmall: Bool, separate: Bool, frontWide: Bool) {
+    /// Camera nào đang ở ô nhỏ. Camera ở khung lớn luôn chạy nét đủ chi tiết; camera ở ô nhỏ chạy chế độ mát hơn.
+    func setRoles(frontSmall: Bool, backSmall: Bool, frontWide: Bool) {
         sessionQueue.async {
             guard self.isMultiCam,
                   self.frontIsSmall != frontSmall || self.backIsSmall != backSmall
-                    || self.savesSeparately != separate || self.frontIsWide != frontWide else { return }
+                    || self.frontIsWide != frontWide else { return }
             self.frontIsSmall = frontSmall
             self.backIsSmall = backSmall
-            self.savesSeparately = separate
             self.frontIsWide = frontWide
             self.refreshPlan()
         }
@@ -603,8 +594,7 @@ final class MultiCamCapture: NSObject {
 
     private func wantedPlan() -> CapturePlan? {
         let plans = CapturePlan.wanted(frontSmall: frontIsSmall, backSmall: backIsSmall,
-                                       separate: savesSeparately, highRate: frontFPS > 30,
-                                       largerHeights: largerHeights)
+                                       highRate: frontFPS > 30, largerHeights: largerHeights)
         return CapturePlan.best(of: plans, costs: planCosts)
     }
 
@@ -774,14 +764,6 @@ final class MultiCamCapture: NSObject {
             return true
         } catch {
             return false
-        }
-    }
-
-    /// Chống rung cho camera sau.
-    func setStabilization(_ enabled: Bool) {
-        sessionQueue.async {
-            self.stabilizationOn = enabled
-            self.applyStabilization()
         }
     }
 
@@ -1524,7 +1506,6 @@ final class MultiCamCapture: NSObject {
         }
         applyTorch()
         applyExposureBias()
-        applyStabilization()
         applyRates()
     }
 
@@ -1550,27 +1531,6 @@ final class MultiCamCapture: NSObject {
         guard (try? device.lockForConfiguration()) != nil else { return }
         device.setExposureTargetBias(value, completionHandler: nil)
         device.unlockForConfiguration()
-    }
-
-    private func applyStabilization() {
-        guard let connection = backVideo.connection(with: .video) else { return }
-        let supported = connection.isVideoStabilizationSupported
-            && backDevice?.activeFormat.isVideoStabilizationModeSupported(.standard) == true
-        // Chống rung cắt bớt mép hình: ở chế độ ẢNH phải tắt để khung xem trước khớp với ảnh chụp ra.
-        guard stabilizationOn, !photoReady else {
-            if connection.preferredVideoStabilizationMode != .off { connection.preferredVideoStabilizationMode = .off }
-            return
-        }
-        if supported, connection.preferredVideoStabilizationMode != .standard {
-            connection.preferredVideoStabilizationMode = .standard
-        }
-        Log.camera.notice("chong rung: ho tro=\(supported) hardware=\(self.multiCamCost) pressure=\(self.pressureCost)")
-        // Vượt sức phần cứng thì cả phiên camera sẽ dừng: thà tắt chống rung.
-        if !supported || (solo == nil && multiCamCost > 1.0) {
-            connection.preferredVideoStabilizationMode = .off
-            stabilizationOn = false
-            onStabilizationRejected?()
-        }
     }
 
     /// Zoom hiển thị -> videoZoomFactor của thiết bị (trong giới hạn của định dạng đang chạy).

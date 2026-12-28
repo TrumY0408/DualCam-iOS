@@ -13,7 +13,7 @@ final class MovieRecorder {
 
     /// Thử lần lượt; HEVC không mở được thì dùng H.264.
     static var codecs: [AVVideoCodecType] = [.hevc, .h264]
-    /// Kiểu điểm ảnh gốc của camera; file riêng từng camera ghi thẳng kiểu này cho nhẹ máy.
+    /// Kiểu điểm ảnh gốc của camera; khung 4K ghi thẳng kiểu này cho nhẹ máy.
     static let cameraPixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
     static let filePrefix = "DualCam-"
 

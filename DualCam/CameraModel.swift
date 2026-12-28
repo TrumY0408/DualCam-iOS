@@ -102,33 +102,7 @@ final class CameraModel: ObservableObject {
     @Published var exposureBias: Double = 0 {
         didSet { if !biasFromButton { capture.setExposureBias(Float(exposureBias)) } }
     }
-    /// Bật sẵn như app Camera: tay rung nhẹ cũng làm chi tiết bị nhoè.
-    @Published var stabilization = true { didSet { capture.setStabilization(stabilization) } }
     @Published var showGrid = true
-
-    /// Khi quay, ghi thêm 2 video riêng (camera sau, camera trước) bên cạnh video ghép.
-    @Published var saveSeparateFiles = false {
-        didSet {
-            pushRoles()
-            showToast(saveSeparateFiles
-                      ? "Quay sẽ lưu thêm 2 video riêng: camera sau và camera trước"
-                      : "Chỉ lưu video ghép")
-        }
-    }
-    /// Cười để chụp ảnh.
-    @Published var smileShutter = false {
-        didSet {
-            pushGestureOptions()
-            if smileShutter { showToast("Cười vào camera để chụp ảnh") }
-        }
-    }
-    /// Giơ bàn tay mở để bắt đầu / dừng quay (hoặc chụp ở chế độ ẢNH).
-    @Published var palmShutter = false {
-        didSet {
-            pushGestureOptions()
-            if palmShutter { showToast("Giơ bàn tay mở về phía camera để bắt đầu / dừng") }
-        }
-    }
 
     let previewRenderer: PreviewRenderer
     let store = CaptureStore()
@@ -191,11 +165,6 @@ final class CameraModel: ObservableObject {
         processor.onFaceFocus = { [weak capture] side, point in
             capture?.faceFocus(side, at: point)
         }
-        processor.gestures.onEvent = { [weak self] event in
-            Task { @MainActor in
-                self?.handleGesture(event)
-            }
-        }
         capture.onFrameRateChange = { [weak self] value in
             Task { @MainActor in
                 guard let self else { return }
@@ -208,13 +177,6 @@ final class CameraModel: ObservableObject {
         capture.onNotice = { [weak self] text in
             Task { @MainActor in
                 self?.showToast(text)
-            }
-        }
-        capture.onStabilizationRejected = { [weak self] in
-            Task { @MainActor in
-                guard let self, self.stabilization else { return }
-                self.stabilization = false
-                self.showToast("Chống rung không chạy được cùng 2 camera ở mức này")
             }
         }
         capture.onFourKLost = { [weak self] in
@@ -286,9 +248,6 @@ final class CameraModel: ObservableObject {
     var canChoosePhotoSize: Bool { usesRearPhoto }
     /// Lần bấm chụp tới có ra Live Photo không. Có camera trước thì iOS không cho chụp Live Photo.
     var takesLivePhoto: Bool { livePhoto && usesRearPhoto }
-
-    /// Lưu riêng chỉ có ý nghĩa khi đang quay kép.
-    var canSaveSeparate: Bool { supportsDualCapture && dualCapture }
 
     /// Mức làm đẹp của camera đang được làm đẹp.
     var editingBeauty: BeautyParams {
@@ -715,31 +674,6 @@ final class CameraModel: ObservableObject {
         }
     }
 
-    // MARK: - Cử chỉ
-
-    private func pushGestureOptions() {
-        processor.gestures.options.set(GestureDetector.Options(smile: smileShutter, palm: palmShutter))
-    }
-
-    private func handleGesture(_ event: GestureDetector.Event) {
-        guard status == .running, !showGallery, countdown == nil, selfTest == nil else { return }
-        switch event {
-        case .smile:
-            guard smileShutter, !isRecording else { return }
-            takePhoto()
-            showToast("Đã chụp khi bạn cười")
-        case .palm:
-            guard palmShutter else { return }
-            if isRecording {
-                stopRecording()
-                return
-            }
-            let seconds = max(3, selfTimer.rawValue)
-            showToast(mode == .video ? "Thấy tay — bắt đầu quay sau \(seconds) giây" : "Thấy tay — chụp sau \(seconds) giây")
-            startCountdown(seconds: seconds)
-        }
-    }
-
     // MARK: - Chụp ảnh
 
     private func takePhoto() {
@@ -899,8 +833,6 @@ final class CameraModel: ObservableObject {
         }
         processor.startRecording(audioSettings: capture.audioSettingsForRecording,
                                  fps: fps,
-                                 separate: saveSeparateFiles && canSaveSeparate,
-                                 frontFPS: capture.frontFrameRate,
                                  fourK: isFourKRunning) { error in
             guard let error else { return }
             Task { @MainActor in
@@ -943,31 +875,23 @@ final class CameraModel: ObservableObject {
     }
 
     private func saveRecording(_ files: RecordedFiles) async {
-        // Video ghép hỏng thì vẫn giữ và lưu các video riêng quay được.
-        if files.main == nil {
+        guard let url = files.main else {
             recordingProblem = files.problem ?? "không rõ lý do"
+            return
         }
-        // File riêng trước, video ghép sau cùng để nó đứng đầu khi xem lại.
-        var results: [PhotoLibrary.SaveResult] = []
-        let entries: [(URL?, String?)] = [(files.front, "Camera trước"), (files.back, "Camera sau"), (files.main, nil)]
-        for (url, label) in entries {
-            guard let url else { continue }
-            // Giữ bản trong app trước, rồi mới chép vào Thư viện.
-            if let item = store.addVideo(movingFrom: url, assetID: nil, label: label) {
-                results.append(await copyToLibrary(item))
-            } else {
-                results.append(await PhotoLibrary.save(url, kind: .video))
-                try? FileManager.default.removeItem(at: url)
-            }
+        // Giữ bản trong app trước, rồi mới chép vào Thư viện.
+        let result: PhotoLibrary.SaveResult
+        if let item = store.addVideo(movingFrom: url, assetID: nil, label: nil) {
+            result = await copyToLibrary(item)
+        } else {
+            result = await PhotoLibrary.save(url, kind: .video)
+            try? FileManager.default.removeItem(at: url)
         }
-        guard !results.isEmpty else { return }
         // Ảnh thu nhỏ làm sau cùng, không để nó giữ chân việc lưu.
         Task { @MainActor in
             if let image = await self.store.latestThumbnail() { self.thumbnail = image }
         }
-        report(results, savedMessage: results.count > 1
-               ? "Đã lưu \(results.count) video vào Thư viện"
-               : "Đã lưu video vào Thư viện")
+        report([result], savedMessage: "Đã lưu video vào Thư viện")
     }
 
     private func updateRecordingTime() {
@@ -1031,8 +955,8 @@ final class CameraModel: ObservableObject {
         mode = .video
         let savedFourK = fourK
         setFourK(false)
-        let saved = (separate: saveSeparateFiles, stabilized: stabilization, dual: dualCapture,
-                     layout: layout, backIsMain: backIsMain, beautyBack: beautyBack, beautyFront: beautyFront)
+        let saved = (dual: dualCapture, layout: layout, backIsMain: backIsMain,
+                     beautyBack: beautyBack, beautyFront: beautyFront)
         let steps = selfTestKind.steps
         var left = steps.reduce(0) { $0 + $1.seconds }
         // Phủ màn hình đo lên trước khi đổi cài đặt, để không bấm nhầm nút nào.
@@ -1048,8 +972,6 @@ final class CameraModel: ObservableObject {
         var busy: BusyLoad?
         for (index, step) in steps.enumerated() where !Task.isCancelled {
             selfTest = .running(name: step.name, index: index + 1, count: steps.count, remaining: left)
-            if saveSeparateFiles != step.separate { saveSeparateFiles = step.separate }
-            if stabilization != step.stabilized { stabilization = step.stabilized }
             if let load = step.stress {
                 beautyBack = .off
                 beautyFront = !load.beauty ? .off : saved.beautyFront.isActive ? saved.beautyFront : .standard
@@ -1064,7 +986,7 @@ final class CameraModel: ObservableObject {
             if Task.isCancelled { break }
 
             var startProblem: String?
-            if step.records { startProblem = await startTestRecording(separate: step.separate) }
+            if step.records { startProblem = await startTestRecording() }
             processor.stats.startCollecting()
             for _ in 0..<step.seconds {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -1088,8 +1010,6 @@ final class CameraModel: ObservableObject {
         processor.setStress(nil)
         beautyBack = saved.beautyBack
         beautyFront = saved.beautyFront
-        saveSeparateFiles = saved.separate
-        stabilization = saved.stabilized
         dualCapture = saved.dual
         layout = saved.layout
         backIsMain = saved.backIsMain
@@ -1113,12 +1033,10 @@ final class CameraModel: ObservableObject {
     }
 
     /// Trả về lý do nếu không bắt đầu quay được.
-    private func startTestRecording(separate: Bool) async -> String? {
+    private func startTestRecording() async -> String? {
         capture.setRecording(true)
         return await withCheckedContinuation { continuation in
-            processor.startRecording(audioSettings: capture.audioSettingsForRecording, fps: fps,
-                                     separate: separate && canSaveSeparate,
-                                     frontFPS: capture.frontFrameRate) { error in
+            processor.startRecording(audioSettings: capture.audioSettingsForRecording, fps: fps) { error in
                 continuation.resume(returning: error?.localizedDescription)
             }
         }
@@ -1132,11 +1050,10 @@ final class CameraModel: ObservableObject {
         }
         var parts: [String] = []
         if let problem = startProblem ?? files.problem { parts.append("loi: \(problem)") }
-        for (label, url) in [("ghep", files.main), ("sau", files.back), ("truoc", files.front)] {
-            guard let url else { continue }
+        if let url = files.main {
             let seconds = await CaptureStore.videoDuration(url) ?? 0
             let bytes = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
-            parts.append(String(format: "%@ %.1fs %dMB", label, seconds, bytes / 1_000_000))
+            parts.append(String(format: "ghep %.1fs %dMB", seconds, bytes / 1_000_000))
             try? FileManager.default.removeItem(at: url)
         }
         return parts.joined(separator: ", ")
@@ -1153,15 +1070,13 @@ final class CameraModel: ObservableObject {
         }
     }
 
-    /// Camera ở khung lớn chạy nét đủ chi tiết. Camera ở ô nhỏ (hoặc không hiện) chạy chế độ mát hơn, trừ
-    /// khi lưu riêng. Camera trước không chiếm cả khung (ô nhỏ, chia đôi, hoặc ẩn) thì lấy khung 4:3 đủ góc
-    /// cảm biến, để ô nhỏ 3:4 không phải cắt bớt; lưu riêng thì giữ 16:9 cho file riêng của nó.
+    /// Camera ở khung lớn chạy nét đủ chi tiết. Camera ở ô nhỏ (hoặc không hiện) chạy chế độ mát hơn. Camera trước
+    /// không chiếm cả khung (ô nhỏ, chia đôi, hoặc ẩn) thì lấy khung 4:3 đủ góc cảm biến, để ô nhỏ 3:4 không phải
+    /// cắt bớt.
     private func pushRoles() {
         let hasSmall = layout == .pip || !dualCapture
-        let separate = saveSeparateFiles && canSaveSeparate
         capture.setRoles(frontSmall: backIsMain && hasSmall, backSmall: !backIsMain && hasSmall,
-                         separate: separate,
-                         frontWide: !separate && (backIsMain || (dualCapture && layout == .split)))
+                         frontWide: backIsMain || (dualCapture && layout == .split))
     }
 
     /// Báo nút Camera Control các giá trị vừa đổi trên màn hình.

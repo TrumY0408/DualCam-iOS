@@ -3,12 +3,10 @@ import CoreImage
 import ImageIO
 import Metal
 
-/// Các file của một lần quay: video ghép, và (nếu bật "Lưu riêng") video riêng từng camera.
+/// Kết quả của một lần quay.
 struct RecordedFiles {
     var main: URL?
-    var back: URL?
-    var front: URL?
-    /// Vì sao không có video ghép (khi `main` nil).
+    /// Vì sao không có video (khi `main` nil).
     var problem: String?
 }
 
@@ -22,7 +20,6 @@ struct RecordedFiles {
 /// - hàng đợi camera (`queue`) chỉ nhận khung rồi trả về ngay, nhờ vậy camera không bị rớt hình;
 ///   dựng hình nằm ở `renderQueue`; chờ GPU xong, ghi video và hiện hình nằm ở `outputQueue`.
 ///   Tối đa 3 khung xử lý cùng lúc, quá thì bỏ khung để không trễ dần,
-/// - lưu riêng: camera nào không cần làm đẹp / lọc màu thì ghi thẳng khung gốc, không dựng lại,
 /// - quay 4K (chỉ camera sau): file ghi khung đủ điểm ảnh, khung Full HD chỉ để xem.
 final class FrameProcessor {
     let settings = Locked(RenderSettings())
@@ -30,7 +27,6 @@ final class FrameProcessor {
     let cameraAspects = Locked<[CameraSide: CGFloat]>([:])
     let backFaces = FaceDetector(label: "back")
     let frontFaces = FaceDetector(label: "front")
-    let gestures = GestureDetector()
 
     /// Gọi vài lần mỗi giây với (số mặt cam sau, số mặt cam trước).
     var onFaceCount: ((Int, Int) -> Void)?
@@ -58,20 +54,12 @@ final class FrameProcessor {
 
     // Chỉ truy cập trên `queue`.
     private var latestFront: CVPixelBuffer?
-    private var latestFrontTime = CMTime.invalid
 
     // Chỉ truy cập trên `renderQueue`.
-    private var lastFrontSaved = CMTime.invalid
-    /// Khung camera trước đã dựng gần nhất khi lưu riêng (camera trước chạy chậm hơn camera sau).
-    private var lastFrontImage: CIImage?
-    /// Đang ghi thêm file riêng từng camera.
-    private var separateActive = false
     /// Đang quay 4K bằng riêng camera sau.
     private var fourKActive = false
     private var photoRequest: ((Data?) -> Void)?
     private var framePool: CVPixelBufferPool?
-    private var backPool: CVPixelBufferPool?
-    private var frontPool: CVPixelBufferPool?
     private var fourKPool: CVPixelBufferPool?
     private var frameCounter = 0
     private var lastAspects: [CameraSide: CGFloat] = [:]
@@ -79,8 +67,6 @@ final class FrameProcessor {
 
     // Chỉ truy cập trên `outputQueue`.
     private var recorder: MovieRecorder?
-    private var backRecorder: MovieRecorder?
-    private var frontRecorder: MovieRecorder?
 
     /// Mức nóng của máy: 1 = bình thường, lớn hơn = nhận diện mặt thưa đi bấy nhiêu lần.
     private let detectionSlowdown = Locked(1.0)
@@ -118,7 +104,6 @@ final class FrameProcessor {
         let s = settings.get()
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let visible = Self.isVisible(side, s)
-        if visible { gestures.submit(pixelBuffer, side: side) }
         // Đang làm đẹp ở khung lớn: nhận diện ~30 lần/giây để bám sát mặt. Còn lại (ô nhỏ, hoặc chỉ để vẽ
         // khung và lấy nét) ~15 lần/giây. Máy ấm lên thì thưa dần. Không ai dùng tới thì không chạy.
         let isLarge = s.layout == .split || (side == .back) == s.backIsMain
@@ -130,11 +115,10 @@ final class FrameProcessor {
             if singleCameraMode {
                 // Bỏ khung của camera vừa tắt (lúc đang đổi camera) để không chèn khung đen.
                 if visible {
-                    render(back: nil, front: pixelBuffer, frontTime: time, time: time, settings: s)
+                    render(back: nil, front: pixelBuffer, time: time, settings: s)
                 }
             } else {
                 latestFront = pixelBuffer
-                latestFrontTime = time
             }
         case .back:
             // Cam sau làm "nhịp": mỗi khung cam sau tạo ra một khung ghép.
@@ -142,7 +126,6 @@ final class FrameProcessor {
             if !singleCameraMode || visible {
                 render(back: pixelBuffer,
                        front: singleCameraMode ? nil : latestFront,
-                       frontTime: latestFrontTime,
                        time: time,
                        settings: s)
             }
@@ -150,11 +133,7 @@ final class FrameProcessor {
     }
 
     func handleAudio(_ sampleBuffer: CMSampleBuffer) {
-        outputQueue.async {
-            self.recorder?.appendAudio(sampleBuffer)
-            self.backRecorder?.appendAudio(sampleBuffer)
-            self.frontRecorder?.appendAudio(sampleBuffer)
-        }
+        outputQueue.async { self.recorder?.appendAudio(sampleBuffer) }
     }
 
     /// Camera có đang hiện trên khung không (tắt quay kép thì chỉ camera chính hiện).
@@ -169,19 +148,19 @@ final class FrameProcessor {
     // MARK: - Ghép và xuất khung
 
     private func render(back backBuffer: CVPixelBuffer?, front frontBuffer: CVPixelBuffer?,
-                        frontTime: CMTime, time: CMTime, settings s: RenderSettings) {
+                        time: CMTime, settings s: RenderSettings) {
         guard takeSlot() else {
             stats.skipped()
             return
         }
         renderQueue.async {
-            self.renderFrame(back: backBuffer, front: frontBuffer, frontTime: frontTime, time: time, settings: s)
+            self.renderFrame(back: backBuffer, front: frontBuffer, time: time, settings: s)
         }
     }
 
     /// Dựng một khung (trên `renderQueue`). Phải trả lại chỗ bằng `freeSlot` ở mọi nhánh.
     private func renderFrame(back backBuffer: CVPixelBuffer?, front frontBuffer: CVPixelBuffer?,
-                             frontTime: CMTime, time: CMTime, settings s: RenderSettings) {
+                             time: CMTime, settings s: RenderSettings) {
         let started = CFAbsoluteTimeGetCurrent()
         let backBeauty = s.beauty(for: .back), frontBeauty = s.beauty(for: .front)
         backFaces.wantsLandmarks.set(backBeauty.isActive)
@@ -202,50 +181,20 @@ final class FrameProcessor {
 
         var back: CIImage?
         var front: CIImage?
-        if separateActive {
-            // Lưu riêng: mỗi camera thành một khung đủ 1080x1920, ghi file, rồi dùng lại cho khung ghép.
-            // Hai camera dựng cùng lúc; mỗi khung camera trước chỉ dựng và ghi một lần.
-            let frontIsNew = frontTime.isValid
-                && (!lastFrontSaved.isValid || CMTimeCompare(frontTime, lastFrontSaved) > 0)
-            var backFile: CameraFrame?
-            if showBack, let backBuffer {
-                backFile = cameraFrame(backBuffer, side: .back, faces: backFaceList, beauty: backBeauty,
-                                       filter: s.colorFilter, pool: &backPool)
-            }
-            var frontFile: CameraFrame?
-            if showFront, frontIsNew, let frontBuffer {
-                frontFile = cameraFrame(frontBuffer, side: .front, faces: frontFaceList, beauty: frontBeauty,
-                                        filter: s.colorFilter, pool: &frontPool)
-            }
-            if let backFile, backFile.wait() {
-                outputQueue.async { self.backRecorder?.appendPixelBuffer(backFile.buffer, at: time) }
-                back = CIImage(cvPixelBuffer: backFile.buffer)
-            } else if showBack {
-                back = backBuffer.map { CIImage(cvPixelBuffer: $0) }
-            }
-            if let frontFile, frontFile.wait() {
-                outputQueue.async { self.frontRecorder?.appendPixelBuffer(frontFile.buffer, at: frontTime) }
-                lastFrontSaved = frontTime
-                lastFrontImage = CIImage(cvPixelBuffer: frontFile.buffer)
-            }
-            if showFront { front = lastFrontImage ?? frontBuffer.map { CIImage(cvPixelBuffer: $0) } }
-        } else {
-            if showBack, let backBuffer {
-                back = process(cameraImage(backBuffer, side: .back, settings: s), faces: backFaceList,
-                               beauty: backBeauty, filter: s.colorFilter)
-            }
-            if showFront, let frontBuffer {
-                front = process(cameraImage(frontBuffer, side: .front, settings: s), faces: frontFaceList,
-                                beauty: frontBeauty, filter: s.colorFilter)
-            }
+        if showBack, let backBuffer {
+            back = process(cameraImage(backBuffer, side: .back, settings: s), faces: backFaceList,
+                           beauty: backBeauty, filter: s.colorFilter)
+        }
+        if showFront, let frontBuffer {
+            front = process(cameraImage(frontBuffer, side: .front, settings: s), faces: frontFaceList,
+                            beauty: frontBeauty, filter: s.colorFilter)
         }
 
         // Quay 4K (hoặc chụp một tấm khi đang xem 4K): thêm một khung đủ điểm ảnh. GPU dựng song song với khung xem.
-        let large: CameraFrame?
+        let large: FourKFrame?
         if showBack, !showFront, s.shape == .video, let backBuffer,
            fourKActive || (photoRequest != nil && Self.matches(backBuffer, size: Self.fourKSize)) {
-            large = cameraFrame(backBuffer, side: .back, faces: backFaceList, beauty: backBeauty,
-                                filter: s.colorFilter, size: Self.fourKSize, pool: &fourKPool)
+            large = fourKFrame(backBuffer, faces: backFaceList, beauty: backBeauty, filter: s.colorFilter)
         } else {
             large = nil
         }
@@ -404,8 +353,8 @@ final class FrameProcessor {
         return CGPoint(x: box.midX, y: 1 - (box.minY + box.height * 0.6))
     }
 
-    /// Khung của một camera để ghi file riêng. `task` nil = khung gốc của camera, không phải chờ GPU.
-    private struct CameraFrame {
+    /// Khung 4K của camera sau. `task` nil = khung gốc của camera, không phải chờ GPU.
+    private struct FourKFrame {
         let buffer: CVPixelBuffer
         let task: CIRenderTask?
 
@@ -415,20 +364,23 @@ final class FrameProcessor {
         }
     }
 
-    /// Camera trước, hoặc camera sau quay 4K, mà không có mặt để làm đẹp và không lọc màu: dùng luôn khung gốc của
-    /// camera. Ngược lại dựng khung đã xử lý, cùng kiểu điểm ảnh với camera để file không bị đổi kiểu giữa chừng.
-    private func cameraFrame(_ buffer: CVPixelBuffer, side: CameraSide, faces: [DetectedFace], beauty params: BeautyParams,
-                             filter: ColorFilter, size: CGSize = Canvas.size, pool: inout CVPixelBufferPool?) -> CameraFrame? {
-        let sharpens = side == .back && size == Canvas.size
-        if !sharpens, filter == .original, faces.isEmpty || !params.isActive, Self.matches(buffer, size: size) {
-            return CameraFrame(buffer: buffer, task: nil)
+    /// Không có mặt để làm đẹp và không lọc màu: dùng luôn khung gốc của camera. Ngược lại dựng khung đã xử lý, cùng
+    /// kiểu điểm ảnh với camera để file không bị đổi kiểu giữa chừng.
+    private func fourKFrame(_ buffer: CVPixelBuffer, faces: [DetectedFace], beauty params: BeautyParams,
+                            filter: ColorFilter) -> FourKFrame? {
+        if filter == .original, faces.isEmpty || !params.isActive, Self.matches(buffer, size: Self.fourKSize) {
+            return FourKFrame(buffer: buffer, task: nil)
         }
-        var source = CIImage(cvPixelBuffer: buffer)
-        let scale = max(size.width / source.extent.width, size.height / source.extent.height)
-        if scale < 0.99 { source = Self.shrink(source, by: scale, best: true) }
-        if sharpens { source = Self.sharpen(source, oversampled: scale < 0.99) }
-        let image = process(source, faces: faces, beauty: params, filter: filter)
-        return renderCamera(image, size: size, pool: &pool)
+        let image = process(CIImage(cvPixelBuffer: buffer), faces: faces, beauty: params, filter: filter)
+        let e = image.extent, size = Self.fourKSize
+        guard e.width > 0, e.height > 0,
+              let target = makeBuffer(pool: &fourKPool, minimumCount: 6, size: size) else { return nil }
+        // Camera chạy nhỏ hơn 4K thì phóng lên cho đầy khung.
+        let s = max(size.width / e.width, size.height / e.height)
+        let fitted = image.transformed(by: CGAffineTransform(a: s, b: 0, c: 0, d: s,
+                                                             tx: size.width / 2 - e.midX * s,
+                                                             ty: size.height / 2 - e.midY * s))
+        return startRender(fitted, to: target).map { FourKFrame(buffer: target, task: $0) }
     }
 
     /// Khung gốc có đúng kích thước, kiểu điểm ảnh và hệ màu của file sẽ ghi không.
@@ -438,18 +390,6 @@ final class FrameProcessor {
               CVPixelBufferGetHeight(buffer) == Int(size.height),
               let primaries = CVBufferCopyAttachment(buffer, kCVImageBufferColorPrimariesKey, nil) else { return false }
         return CFEqual(primaries, kCVImageBufferColorPrimaries_ITU_R_709_2)
-    }
-
-    /// Dựng ảnh một camera (đã làm đẹp) vào buffer để ghi file.
-    private func renderCamera(_ image: CIImage, size: CGSize, pool: inout CVPixelBufferPool?) -> CameraFrame? {
-        let e = image.extent
-        guard e.width > 0, e.height > 0, let buffer = makeBuffer(pool: &pool, minimumCount: 6, size: size) else { return nil }
-        // Camera chạy 720p thì phóng lên cho đầy khung.
-        let s = max(size.width / e.width, size.height / e.height)
-        let fitted = image.transformed(by: CGAffineTransform(a: s, b: 0, c: 0, d: s,
-                                                             tx: size.width / 2 - e.midX * s,
-                                                             ty: size.height / 2 - e.midY * s))
-        return startRender(fitted, to: buffer).map { CameraFrame(buffer: buffer, task: $0) }
     }
 
     /// Buffer dùng lại liên tục (IOSurface, GPU ghi trực tiếp, bộ mã hoá đọc trực tiếp); mỗi `pool` chỉ dùng cho một
@@ -494,9 +434,8 @@ final class FrameProcessor {
         }
     }
 
-    /// Bắt đầu quay. `separate` = ghi thêm 2 file riêng cho camera sau và camera trước. `fourK` = ghi 4K, chỉ khi đang
-    /// hiện riêng camera sau.
-    func startRecording(audioSettings: [String: Any]?, fps: Int, separate: Bool, frontFPS: Int, fourK: Bool = false,
+    /// Bắt đầu quay. `fourK` = ghi 4K, chỉ khi đang hiện riêng camera sau.
+    func startRecording(audioSettings: [String: Any]?, fps: Int, fourK: Bool = false,
                         completion: @escaping (Error?) -> Void) {
         outputQueue.async {
             do {
@@ -505,93 +444,35 @@ final class FrameProcessor {
                                                        audioSettings: audioSettings,
                                                        bitRate: fourK ? (fps > 30 ? 55_000_000 : 30_000_000) : nil)
                 self.renderQueue.async { self.fourKActive = fourK }
-                if separate {
-                    // File riêng không được thì vẫn quay video ghép bình thường.
-                    self.backRecorder = try? MovieRecorder.open(size: Canvas.size, fps: fps, audioSettings: audioSettings,
-                                                                bitRate: fps > 30 ? 16_000_000 : 10_000_000,
-                                                                pixelFormat: MovieRecorder.cameraPixelFormat)
-                    self.frontRecorder = try? MovieRecorder.open(size: Canvas.size, fps: frontFPS, audioSettings: audioSettings,
-                                                                 bitRate: frontFPS > 30 ? 16_000_000 : 10_000_000,
-                                                                 pixelFormat: MovieRecorder.cameraPixelFormat)
-                    let ready = self.backRecorder != nil || self.frontRecorder != nil
-                    self.renderQueue.async {
-                        self.lastFrontSaved = .invalid
-                        self.lastFrontImage = nil
-                        self.separateActive = ready
-                    }
-                }
                 completion(nil)
             } catch {
                 self.recorder = nil
-                self.backRecorder = nil
-                self.frontRecorder = nil
                 completion(error)
             }
         }
     }
 
     func pauseRecording() {
-        outputQueue.async {
-            self.recorder?.pause()
-            self.backRecorder?.pause()
-            self.frontRecorder?.pause()
-        }
+        outputQueue.async { self.recorder?.pause() }
     }
 
     func resumeRecording() {
-        outputQueue.async {
-            self.recorder?.resume()
-            self.backRecorder?.resume()
-            self.frontRecorder?.resume()
-        }
+        outputQueue.async { self.recorder?.resume() }
     }
 
-    /// Dừng quay, trả về các file video tạm (nil nếu file đó lỗi).
+    /// Dừng quay, trả về file video tạm (nil nếu lỗi).
     func stopRecording(completion: @escaping (RecordedFiles) -> Void) {
         outputQueue.async {
-            guard let main = self.recorder else {
+            guard let recorder = self.recorder else {
                 completion(RecordedFiles(problem: "chưa bắt đầu ghi"))
                 return
             }
-            let back = self.backRecorder
-            let front = self.frontRecorder
             self.recorder = nil
-            self.backRecorder = nil
-            self.frontRecorder = nil
             self.renderQueue.async {
-                self.separateActive = false
-                self.lastFrontImage = nil
                 self.fourKActive = false
                 self.fourKPool = nil
             }
-
-            let result = Locked(RecordedFiles())
-            let group = DispatchGroup()
-            group.enter()
-            main.finish { url, problem in
-                result.mutate {
-                    $0.main = url
-                    $0.problem = problem
-                }
-                group.leave()
-            }
-            if let back {
-                group.enter()
-                back.finish { url, _ in
-                    result.mutate { $0.back = url }
-                    group.leave()
-                }
-            }
-            if let front {
-                group.enter()
-                front.finish { url, _ in
-                    result.mutate { $0.front = url }
-                    group.leave()
-                }
-            }
-            group.notify(queue: .global(qos: .userInitiated)) {
-                completion(result.get())
-            }
+            recorder.finish { url, problem in completion(RecordedFiles(main: url, problem: problem)) }
         }
     }
 }

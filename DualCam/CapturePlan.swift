@@ -23,7 +23,6 @@ struct CapturePlan: Hashable {
     /// Mọi cách chạy app có thể cần.
     static let all: [CapturePlan] = [
         CapturePlan(backSharp: true, frontSharp: false, frontCapped: true),
-        CapturePlan(backSharp: true, frontSharp: true, frontCapped: true),
         CapturePlan(backSharp: true, frontSharp: false, frontCapped: false),
         CapturePlan(backSharp: false, frontSharp: true, frontCapped: false),
         CapturePlan(backSharp: true, frontSharp: true, frontCapped: false)
@@ -41,14 +40,12 @@ struct CapturePlan: Hashable {
         return plan
     }
 
-    /// Các cách chạy chấp nhận được, tốt nhất trước. Lưu riêng thì cả hai camera đều cần nét; nặng quá
-    /// thì chỉ camera phụ chịu mềm hơn.
-    static func wanted(frontSmall: Bool, backSmall: Bool, separate: Bool, highRate: Bool,
+    /// Các cách chạy chấp nhận được, tốt nhất trước. Chia đôi thì cả hai camera đều cần nét; nặng quá
+    /// thì chỉ camera trước chịu mềm hơn.
+    static func wanted(frontSmall: Bool, backSmall: Bool, highRate: Bool,
                        largerHeights: [Int32] = []) -> [CapturePlan] {
         let capped = frontSmall && highRate
-        let ideal = CapturePlan(backSharp: !backSmall || separate,
-                                frontSharp: !frontSmall || separate,
-                                frontCapped: capped)
+        let ideal = CapturePlan(backSharp: !backSmall, frontSharp: !frontSmall, frontCapped: capped)
         let lighter = CapturePlan(backSharp: !backSmall, frontSharp: backSmall, frontCapped: capped)
         let base = ideal == lighter ? [ideal] : [ideal, lighter]
         guard !backSmall else { return base }

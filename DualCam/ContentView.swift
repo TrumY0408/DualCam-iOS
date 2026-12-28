@@ -235,20 +235,6 @@ struct ContentView: View {
                 }
             }
 
-            // Đang chờ cử chỉ: cười để chụp / giơ tay để quay.
-            if model.smileShutter || model.palmShutter {
-                HStack(spacing: 5) {
-                    if model.smileShutter { Image(systemName: "face.smiling") }
-                    if model.palmShutter { Image(systemName: "hand.raised.fill") }
-                }
-                .font(.system(size: 12, weight: .bold))
-                .foregroundStyle(Color.yellow)
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .background(Capsule().fill(Color.black.opacity(0.4)))
-                .accessibilityLabel("Đang chờ cử chỉ để chụp hoặc quay")
-            }
-
             Spacer(minLength: 0)
 
             if !model.isRecording {
@@ -566,9 +552,6 @@ struct ControlsPanel: View {
                             active: showExposure || abs(model.exposureBias) > 0.05) {
                     withAnimation(.easeInOut(duration: 0.2)) { showExposure.toggle() }
                 }
-                PanelButton(icon: "figure.run", title: "CHỐNG RUNG", active: model.stabilization) {
-                    model.stabilization.toggle()
-                }
                 PanelButton(icon: "4k.tv", title: "4K 60", active: model.fourK,
                             enabled: model.canShootFourK && !model.isRecording && model.mode == .video) {
                     model.toggleFourK()
@@ -591,16 +574,6 @@ struct ControlsPanel: View {
                 PanelButton(icon: "viewfinder", title: "NÉT THEO MẶT", active: model.faceFocus) {
                     model.faceFocus.toggle()
                 }
-                PanelButton(icon: "square.on.square", title: "LƯU RIÊNG", active: model.saveSeparateFiles,
-                            enabled: model.canSaveSeparate && !model.isRecording) {
-                    model.saveSeparateFiles.toggle()
-                }
-                PanelButton(icon: "face.smiling", title: "CƯỜI ĐỂ CHỤP", active: model.smileShutter) {
-                    model.smileShutter.toggle()
-                }
-                PanelButton(icon: "hand.raised", title: "GIƠ TAY", active: model.palmShutter) {
-                    model.palmShutter.toggle()
-                }
             }
 
             if model.supportsDualCapture {
@@ -621,7 +594,7 @@ struct ControlsPanel: View {
             Button("Đo kiểu concert") { startSelfTest(.concert) }
             Button("Huỷ", role: .cancel) {}
         } message: {
-            Text("DualCam bật 2 camera và micro, tự quay thử khoảng 4 phút để đo độ mượt và độ nóng. Video thử bị xoá ngay, không vào app Ảnh. Đo xong camera tự tắt.\n\nKiểu concert: app tự giả cảnh tối, đèn chớp, đám đông tới 25 khuôn mặt và làm máy bận, nóng lên.")
+            Text("DualCam bật 2 camera và micro, tự quay thử để đo độ mượt và độ nóng: đo thường khoảng 2 phút rưỡi, kiểu concert khoảng 4 phút. Video thử bị xoá ngay, không vào app Ảnh. Đo xong camera tự tắt.\n\nKiểu concert: app tự giả cảnh tối, đèn chớp, đám đông tới 25 khuôn mặt và làm máy bận, nóng lên.")
         }
         .foregroundStyle(Color.white)
         .padding(.horizontal, 14)
