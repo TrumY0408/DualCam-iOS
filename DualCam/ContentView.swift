@@ -118,6 +118,10 @@ struct ContentView: View {
         .onChange(of: scenePhase) { _, phase in
             model.handleScenePhase(phase)
         }
+        // Đổi sang VIDEO bằng nút Camera Control khi đang mở bảng làm đẹp.
+        .onChange(of: model.mode) { _, mode in
+            if mode == .video, panel == .beauty { show(.controls) }
+        }
     }
 
     private var hasRecordingProblem: Binding<Bool> {
@@ -362,7 +366,7 @@ struct ContentView: View {
         switch panel {
         case .controls:
             ControlsPanel(model: model,
-                          openBeauty: { show(.beauty) },
+                          openBeauty: { if model.mode == .photo { show(.beauty) } else { model.explainVideoBeauty() } },
                           openFilters: { show(.filters) },
                           startSelfTest: { kind in
                               show(nil)
@@ -594,7 +598,7 @@ struct ControlsPanel: View {
             Button("Đo kiểu concert") { startSelfTest(.concert) }
             Button("Huỷ", role: .cancel) {}
         } message: {
-            Text("DualCam bật 2 camera và micro, tự quay thử để đo độ mượt và độ nóng: đo thường khoảng 2 phút rưỡi, kiểu concert khoảng 4 phút. Video thử bị xoá ngay, không vào app Ảnh. Đo xong camera tự tắt.\n\nKiểu concert: app tự giả cảnh tối, đèn chớp, đám đông tới 25 khuôn mặt và làm máy bận, nóng lên.")
+            Text("DualCam bật 2 camera và micro, tự quay thử để đo độ mượt và độ nóng: đo thường khoảng 2 phút rưỡi, kiểu concert khoảng 3 phút rưỡi. Video thử bị xoá ngay, không vào app Ảnh. Đo xong camera tự tắt.\n\nKiểu concert: app tự giả cảnh tối, đèn chớp, đám đông tới 25 khuôn mặt và làm máy bận, nóng lên.")
         }
         .foregroundStyle(Color.white)
         .padding(.horizontal, 14)

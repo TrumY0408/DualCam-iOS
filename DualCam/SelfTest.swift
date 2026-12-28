@@ -25,16 +25,14 @@ struct SelfTestStep {
         SelfTestStep(name: "Quay thường", key: "quay thuong", records: true, seconds: 120)
     ]
 
-    /// Kiểu concert: chặng đầu làm mốc, chặng tắt làm đẹp để biết khựng có phải do làm đẹp không, chặng cuối nặng nhất.
+    /// Kiểu concert: chặng đầu làm mốc, chặng cuối nặng nhất.
     static let concert = [
         SelfTestStep(name: "Một người, đèn chớp", key: "concert 1 nguoi", records: true,
-                     seconds: 30, stress: StressLoad(front: 1...1, back: 0...0, beauty: true, busy: false)),
+                     seconds: 30, stress: StressLoad(front: 1...1, back: 0...0, busy: false)),
         SelfTestStep(name: "Đông người", key: "concert dong nguoi", records: true,
-                     seconds: 60, stress: StressLoad(front: 1...12, back: 6...25, beauty: true, busy: false)),
-        SelfTestStep(name: "Đông người, tắt làm đẹp", key: "concert tat lam dep", records: true,
-                     seconds: 45, stress: StressLoad(front: 1...12, back: 6...25, beauty: false, busy: false)),
+                     seconds: 60, stress: StressLoad(front: 1...12, back: 6...25, busy: false)),
         SelfTestStep(name: "Đông người, máy bận và nóng", key: "concert may ban", records: true,
-                     seconds: 90, stress: StressLoad(front: 1...12, back: 6...25, beauty: true, busy: true))
+                     seconds: 90, stress: StressLoad(front: 1...12, back: 6...25, busy: true))
     ]
 }
 

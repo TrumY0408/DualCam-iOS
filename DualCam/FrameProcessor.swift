@@ -8,6 +8,8 @@ struct RecordedFiles {
     var main: URL?
     /// Vì sao không có video (khi `main` nil).
     var problem: String?
+    /// Camera cần làm đẹp nằm ở đâu trên video, để làm đẹp sau khi quay.
+    var areas: [BeautyArea] = []
 }
 
 /// Trái tim của app: nhận khung hình 2 camera, nhận diện mặt, làm đẹp, lọc màu, ghép khung,
@@ -223,7 +225,9 @@ final class FrameProcessor {
             // Giữ khung camera tới khi GPU đọc xong, tránh bị camera ghi đè giữa chừng.
             withExtendedLifetime((backBuffer, frontBuffer)) {}
             self.freeSlot()
-            if let picture, self.recorder?.appendPixelBuffer(picture, at: time) == false { self.stats.unsaved() }
+            if let picture, self.recorder?.appendPixelBuffer(picture, at: time, area: BeautyArea.rect(for: s)) == false {
+                self.stats.unsaved()
+            }
             guard finished, let picture else {
                 photo?(nil)
                 return
@@ -472,7 +476,8 @@ final class FrameProcessor {
                 self.fourKActive = false
                 self.fourKPool = nil
             }
-            recorder.finish { url, problem in completion(RecordedFiles(main: url, problem: problem)) }
+            let areas = recorder.areas
+            recorder.finish { url, problem in completion(RecordedFiles(main: url, problem: problem, areas: areas)) }
         }
     }
 }

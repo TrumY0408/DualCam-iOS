@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import Foundation
 import ImageIO
 import UIKit
@@ -16,12 +17,14 @@ struct CaptureItem: Codable, Identifiable, Equatable {
     /// Mã trong Thư viện Ảnh (nil nếu chưa lưu được vào Thư viện).
     var assetID: String?
     let date: Date
-    /// Ghi chú ngắn: "Camera sau", "Camera trước", "Đã cắt".
+    /// Ghi chú ngắn: "Đã cắt", "Đã làm đẹp"; "Camera sau", "Camera trước" ở video lưu riêng bằng bản app cũ.
     var label: String?
     /// Ảnh camera sau còn chờ iOS xử lý nốt: phải đưa vào Thư viện đúng loại "bản tạm" thì mới thành ảnh 24 MP.
     var isProxy: Bool?
     /// Phim đi kèm khi là Live Photo.
     var movieName: String?
+    /// Camera cần làm đẹp nằm ở đâu trên video. nil = cả hình (quay một camera, hoặc quay bằng bản app cũ).
+    var beautyAreas: [BeautyArea]?
 }
 
 /// Giữ bản sao 30 ảnh/video gần nhất trong thư mục của app (không sao lưu lên iCloud).
@@ -47,7 +50,11 @@ final class CaptureStore: ObservableObject {
         load()
         #if DEBUG
         // Bài kiểm thử giao diện cần sẵn ảnh để bấm thử (máy giả lập không có camera).
-        if items.isEmpty, ProcessInfo.processInfo.arguments.contains("-anh-mau") { addSamples() }
+        let arguments = ProcessInfo.processInfo.arguments
+        if items.isEmpty, arguments.contains("-anh-mau") {
+            addSamples()
+            if arguments.contains("-video-mau") { Task { await addSampleVideo() } }
+        }
         #endif
     }
 
@@ -61,6 +68,35 @@ final class CaptureStore: ObservableObject {
             }
             if let data = image.jpegData(compressionQuality: 0.8) { addPhoto(data: data, assetID: "") }
         }
+    }
+
+    /// Một giây quay kép: nền xanh, ô camera trước màu da.
+    private func addSampleVideo() async {
+        guard let recorder = try? MovieRecorder.open(size: Canvas.size, fps: 30, audioSettings: nil) else { return }
+        let context = FrameProcessor.makeContext(), settings = RenderSettings()
+        let picture = CIImage(color: CIColor(red: 0.80, green: 0.62, blue: 0.54))
+            .cropped(to: Canvas.pipRectCI(center: Canvas.defaultPipCenter))
+            .composited(over: CIImage(color: CIColor(red: 0.2, green: 0.4, blue: 0.7)))
+            .cropped(to: CGRect(origin: .zero, size: Canvas.size))
+        for index in 0..<30 {
+            var made: CVPixelBuffer?
+            CVPixelBufferCreate(kCFAllocatorDefault, Int(Canvas.size.width), Int(Canvas.size.height), MovieRecorder.cameraPixelFormat,
+                                [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any]()] as CFDictionary, &made)
+            guard let buffer = made else { return }
+            context.render(picture, to: buffer)
+            // Bộ ghi chưa sẵn sàng thì đợi rồi đưa lại đúng khung này.
+            var tries = 0
+            while tries < 50, !recorder.appendPixelBuffer(buffer, at: CMTime(value: CMTimeValue(index), timescale: 30),
+                                                          area: BeautyArea.rect(for: settings)) {
+                tries += 1
+                try? await Task.sleep(nanoseconds: 20_000_000)
+            }
+        }
+        let areas = recorder.areas
+        let url: URL? = await withCheckedContinuation { continuation in
+            recorder.finish { url, _ in continuation.resume(returning: url) }
+        }
+        if let url { addVideo(movingFrom: url, assetID: "", label: nil, areas: areas) }
     }
     #endif
 
@@ -109,7 +145,7 @@ final class CaptureStore: ObservableObject {
 
     /// Chuyển file video tạm vào thư mục của app.
     @discardableResult
-    func addVideo(movingFrom source: URL, assetID: String?, label: String?) -> CaptureItem? {
+    func addVideo(movingFrom source: URL, assetID: String?, label: String?, areas: [BeautyArea] = []) -> CaptureItem? {
         let id = UUID()
         let name = id.uuidString + ".mov"
         do {
@@ -118,7 +154,8 @@ final class CaptureStore: ObservableObject {
             Log.save.error("khong giu duoc ban sao video: \(error.localizedDescription, privacy: .public)")
             return nil
         }
-        let item = CaptureItem(id: id, kind: .video, fileName: name, assetID: assetID, date: Date(), label: label)
+        var item = CaptureItem(id: id, kind: .video, fileName: name, assetID: assetID, date: Date(), label: label)
+        if areas.contains(where: { $0.rect != BeautyArea.full }) { item.beautyAreas = areas }
         insert(item)
         return item
     }

@@ -5,7 +5,7 @@ import SwiftUI
 import UIKit
 
 /// Xem lại ảnh / video vừa chụp ngay trong app. Mở ra là các ô nhỏ, mới nhất trước; chạm một ô để xem to,
-/// vuốt qua lại, phát video, cắt video, chia sẻ, xoá. Giữ một ô để tích chọn nhiều mục rồi chia sẻ hoặc xoá
+/// vuốt qua lại, phát video, cắt video, làm đẹp video, chia sẻ, xoá. Giữ một ô để tích chọn nhiều mục rồi chia sẻ hoặc xoá
 /// cùng lúc.
 struct GalleryView: View {
     @ObservedObject var store: CaptureStore
@@ -17,6 +17,7 @@ struct GalleryView: View {
     @State private var picked: Set<UUID>?
     @State private var askDelete = false
     @State private var trimTarget: CaptureItem?
+    @State private var beautyTarget: CaptureItem?
     /// Các mục có Live Photo đang mở bảng chia sẻ.
     @State private var sharing: ShareBatch?
     @State private var message: String?
@@ -105,8 +106,13 @@ struct GalleryView: View {
         }
         .sheet(item: $sharing) { ShareSheet(items: $0.items).presentationDetents([.medium, .large]) }
         .sheet(item: $trimTarget) { item in
-            TrimView(url: store.url(for: item)) { trimmedURL in
-                saveTrimmed(trimmedURL)
+            TrimView(url: store.url(for: item)) { trimmedURL, start in
+                keep(trimmedURL, label: "Đã cắt", areas: BeautyArea.trimmed(item.beautyAreas ?? [], from: start), name: "đoạn cắt")
+            }
+        }
+        .sheet(item: $beautyTarget) { item in
+            BeautifyView(url: store.url(for: item), areas: item.beautyAreas ?? []) { editedURL in
+                keep(editedURL, label: "Đã làm đẹp", areas: item.beautyAreas ?? [], name: "video đã làm đẹp")
             }
         }
     }
@@ -201,7 +207,8 @@ struct GalleryView: View {
             Color.black.ignoresSafeArea()
             TabView(selection: $selection) {
                 ForEach(store.items) { item in
-                    GalleryPage(item: item, store: store, isActive: selection == item.id)
+                    // Đang làm đẹp thì dừng phát video bên dưới.
+                    GalleryPage(item: item, store: store, isActive: selection == item.id && beautyTarget == nil)
                         .tag(Optional(item.id))
                 }
             }
@@ -257,6 +264,11 @@ struct GalleryView: View {
                         trimTarget = item
                     } label: {
                         ToolLabel(icon: "scissors", title: "Cắt")
+                    }
+                    Button {
+                        beautyTarget = item
+                    } label: {
+                        ToolLabel(icon: "sparkles", title: "Làm đẹp")
                     }
                 }
                 Button {
@@ -329,19 +341,20 @@ struct GalleryView: View {
         }
     }
 
-    private func saveTrimmed(_ url: URL) {
+    /// Giữ một video vừa làm ra từ video khác, rồi chép vào Thư viện. `name`: gọi nó là gì trong lời báo.
+    private func keep(_ url: URL, label: String, areas: [BeautyArea], name: String) {
         Task { @MainActor in
-            let background = BackgroundTime("trim")
+            let background = BackgroundTime("edited")
             defer { background.end() }
-            guard let item = store.addVideo(movingFrom: url, assetID: nil, label: "Đã cắt") else {
-                show("Không lưu được đoạn cắt")
+            guard let item = store.addVideo(movingFrom: url, assetID: nil, label: label, areas: areas) else {
+                show("Không lưu được \(name)")
                 return
             }
             selection = item.id
             switch await PhotoLibrary.save(store.url(for: item), kind: .video) {
             case .saved(let id):
                 store.markSaved(item.id, assetID: id)
-                show("Đã lưu đoạn cắt vào Thư viện")
+                show("Đã lưu \(name) vào Thư viện")
             case .denied:
                 show("Đã lưu trong DualCam. Muốn vào Thư viện, hãy bật quyền Ảnh cho DualCam trong Cài đặt")
             case .failed(let reason):
@@ -637,7 +650,8 @@ private struct GalleryPage: View {
 /// Cắt đầu / đuôi video rồi lưu thành video mới (không nén lại nên rất nhanh, giữ nguyên chất lượng).
 struct TrimView: View {
     let url: URL
-    var onSaved: (URL) -> Void
+    /// File mới, và giây bắt đầu của nó trong video gốc.
+    var onSaved: (URL, Double) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var player = AVPlayer()
@@ -774,7 +788,7 @@ struct TrimView: View {
                     throw session.error ?? (CocoaError(.fileWriteUnknown) as Error)
                 }
             }
-            onSaved(output)
+            onSaved(output, start)
             dismiss()
         } catch {
             try? FileManager.default.removeItem(at: output)

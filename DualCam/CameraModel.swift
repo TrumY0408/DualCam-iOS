@@ -68,6 +68,7 @@ final class CameraModel: ObservableObject {
     @Published var showStorageAlert = false
 
     // Cài đặt hình ảnh: mỗi lần đổi sẽ đẩy sang luồng xử lý khung hình.
+    // Hai mức làm đẹp chỉ dùng khi chụp ảnh; video làm đẹp sau khi quay (`BeautifyView`), để lúc quay máy nhẹ.
     @Published var beautyFront = BeautyParams.standard { didSet { pushSettings() } }
     /// Camera sau mặc định không làm đẹp, để hình nét như app Camera.
     @Published var beautyBack = BeautyParams.off { didSet { pushSettings() } }
@@ -231,7 +232,7 @@ final class CameraModel: ObservableObject {
     var faceCount: Int { backFaceCount + frontFaceCount }
     /// Camera được làm đẹp: hai camera cùng hiện thì camera trước, một camera thì camera đó (`RenderSettings.beauty`).
     var beautyTarget: CameraSide { !dualCapture && backIsMain ? .back : .front }
-    var beautyEnabled: Bool { editingBeauty.isActive }
+    var beautyEnabled: Bool { mode == .photo && editingBeauty.isActive }
     var resolutionText: String { "\(resolutionLabel) · \(fps) FPS" }
     /// Cỡ ảnh sẽ lưu ở chế độ ẢNH: bằng ảnh của camera chính.
     var photoText: String {
@@ -639,6 +640,11 @@ final class CameraModel: ObservableObject {
         editingBeauty = beautyTarget == .front ? .standard : .off
     }
 
+    /// Bấm LÀM ĐẸP ở chế độ VIDEO: chỉ chỗ làm đẹp video.
+    func explainVideoBeauty() {
+        showToast("Video làm đẹp sau khi quay: chạm ảnh nhỏ ở góc dưới, mở video rồi bấm Làm đẹp", seconds: 4)
+    }
+
     // MARK: - Xem lại trong app
 
     /// Nút ảnh nhỏ góc dưới: mở màn hình xem lại (chưa có gì thì mở app Ảnh).
@@ -881,7 +887,7 @@ final class CameraModel: ObservableObject {
         }
         // Giữ bản trong app trước, rồi mới chép vào Thư viện.
         let result: PhotoLibrary.SaveResult
-        if let item = store.addVideo(movingFrom: url, assetID: nil, label: nil) {
+        if let item = store.addVideo(movingFrom: url, assetID: nil, label: nil, areas: files.areas) {
             result = await copyToLibrary(item)
         } else {
             result = await PhotoLibrary.save(url, kind: .video)
@@ -955,8 +961,7 @@ final class CameraModel: ObservableObject {
         mode = .video
         let savedFourK = fourK
         setFourK(false)
-        let saved = (dual: dualCapture, layout: layout, backIsMain: backIsMain,
-                     beautyBack: beautyBack, beautyFront: beautyFront)
+        let saved = (dual: dualCapture, layout: layout, backIsMain: backIsMain)
         let steps = selfTestKind.steps
         var left = steps.reduce(0) { $0 + $1.seconds }
         // Phủ màn hình đo lên trước khi đổi cài đặt, để không bấm nhầm nút nào.
@@ -973,8 +978,6 @@ final class CameraModel: ObservableObject {
         for (index, step) in steps.enumerated() where !Task.isCancelled {
             selfTest = .running(name: step.name, index: index + 1, count: steps.count, remaining: left)
             if let load = step.stress {
-                beautyBack = .off
-                beautyFront = !load.beauty ? .off : saved.beautyFront.isActive ? saved.beautyFront : .standard
                 if let scene { scene.load.set(load) } else { scene = StressScene(load: load) }
                 processor.setStress(scene)
                 busy = load.busy ? BusyLoad() : nil
@@ -1008,8 +1011,6 @@ final class CameraModel: ObservableObject {
 
         busy?.stop()
         processor.setStress(nil)
-        beautyBack = saved.beautyBack
-        beautyFront = saved.beautyFront
         dualCapture = saved.dual
         layout = saved.layout
         backIsMain = saved.backIsMain
@@ -1061,11 +1062,11 @@ final class CameraModel: ObservableObject {
 
     // MARK: - Tiện ích
 
-    func showToast(_ message: String) {
+    func showToast(_ message: String, seconds: Double = 2) {
         toast = message
         toastTask?.cancel()
         toastTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
             if !Task.isCancelled { self.toast = nil }
         }
     }
@@ -1088,9 +1089,14 @@ final class CameraModel: ObservableObject {
         pushRoles()
         syncCameraButton()
         capture.setPhotoOptions(largest: photoLargest, plain: keepsOriginalPhoto, live: livePhoto)
-        processor.settings.set(RenderSettings(
-            beautyBack: beautyBack,
-            beautyFront: beautyFront,
+        processor.settings.set(renderSettings)
+    }
+
+    /// Những gì luồng xử lý khung hình đang dùng.
+    var renderSettings: RenderSettings {
+        RenderSettings(
+            beautyBack: mode == .photo ? beautyBack : .off,
+            beautyFront: mode == .photo ? beautyFront : .off,
             colorFilter: colorFilter,
             layout: layout,
             backIsMain: backIsMain,
@@ -1099,6 +1105,6 @@ final class CameraModel: ObservableObject {
             dualCapture: dualCapture,
             faceFocus: faceFocus,
             shape: mode == .photo ? .photo : .video
-        ))
+        )
     }
 }

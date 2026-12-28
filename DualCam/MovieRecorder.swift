@@ -36,6 +36,10 @@ final class MovieRecorder {
     private var lastVideoTime: CMTime?
     private var lastAudioEnd: CMTime?
 
+    /// Camera cần làm đẹp nằm ở đâu trên video, thêm một dòng mỗi lần đổi chỗ.
+    private(set) var areas: [BeautyArea] = []
+    private var startTime = CMTime.zero
+
     /// Mở một file mới để ghi.
     static func open(size: CGSize, fps: Int, audioSettings: [String: Any]?, bitRate: Int? = nil,
                      pixelFormat: OSType = MovieRecorder.cameraPixelFormat) throws -> MovieRecorder {
@@ -135,7 +139,7 @@ final class MovieRecorder {
     /// Ghi một khung đã dựng sẵn, đúng kiểu điểm ảnh đã chọn lúc mở file. Khung khác cỡ (còn sót từ lúc chưa bấm quay
     /// 4K) thì bỏ qua. Trả về false khi khung cần ghi mà bộ ghi không kịp nhận.
     @discardableResult
-    func appendPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime) -> Bool {
+    func appendPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime, area: CGRect = BeautyArea.full) -> Bool {
         guard !finishing, !isPaused, writer.status == .writing,
               CVPixelBufferGetWidth(pixelBuffer) == width, CVPixelBufferGetHeight(pixelBuffer) == height else { return true }
 
@@ -153,6 +157,7 @@ final class MovieRecorder {
         let adjusted = CMTimeSubtract(time, timeOffset)
         if !sessionStarted {
             writer.startSession(atSourceTime: adjusted)
+            startTime = adjusted
             sessionStarted = true
         }
         lastVideoTime = time
@@ -163,6 +168,9 @@ final class MovieRecorder {
             return false
         }
         frameCount += 1
+        if areas.last?.rect != area {
+            areas.append(BeautyArea(time: CMTimeSubtract(adjusted, startTime).seconds, rect: area))
+        }
         return true
     }
 

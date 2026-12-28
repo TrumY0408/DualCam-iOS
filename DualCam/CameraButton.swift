@@ -81,6 +81,9 @@ final class CameraButton {
         set(mode, CaptureMode.allCases.firstIndex(of: model.mode) ?? 0)
         let value = Float(min(max((model.editingBeauty.smoothing * 20).rounded() * 5, 0), 100))
         if abs(skin.value - value) > 2.5 { skin.value = value }
+        // Video chỉ làm đẹp sau khi quay.
+        let usesSkin = model.mode == .photo
+        if skin.isEnabled != usesSkin { skin.isEnabled = usesSkin }
     }
 
     private func set(_ picker: AVCaptureIndexPicker, _ index: Int) {

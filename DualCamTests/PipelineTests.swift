@@ -151,16 +151,16 @@ final class PipelineTests: XCTestCase {
             .preferredColorScheme(.dark), name: "bang-dieu-khien", wait: 1)
 
         // Kiểu concert: có nhận xét mượt / khựng cho từng chặng.
-        let gaps = [0.03, 0.12, 0.02, 3.2]
+        let gaps = [0.03, 0.12, 3.2]
         let concert = zip(SelfTestStep.concert, gaps).map { step, gap in
             SelfTestResult(step: step, samples: [FrameSample(seconds: 2, fps: 60, milliseconds: 9, dropped: 0, thermal: 1, gap: gap)],
                            files: "ghep 30.0s 75MB")
         }
-        XCTAssertEqual(concert.map(\.verdict), [.smooth, .uneven, .smooth, .laggy])
-        XCTAssertTrue(concert[3].logLine.contains("concert may ban: tb=60.0"), concert[3].logLine)
-        XCTAssertTrue(concert[3].logLine.contains("dung=3200ms"), concert[3].logLine)
+        XCTAssertEqual(concert.map(\.verdict), [.smooth, .uneven, .laggy])
+        XCTAssertTrue(concert[2].logLine.contains("concert may ban: tb=60.0"), concert[2].logLine)
+        XCTAssertTrue(concert[2].logLine.contains("dung=3200ms"), concert[2].logLine)
         XCTAssertEqual(results[0].verdict, .uneven, "mat khung nhieu thi khong duoc khen muot")
-        _ = try await snapshot(SelfTestView(state: .running(name: "Đông người", index: 2, count: 4, remaining: 195), kind: .concert,
+        _ = try await snapshot(SelfTestView(state: .running(name: "Đông người", index: 2, count: 3, remaining: 150), kind: .concert,
                                             onCancel: {}, onClose: {}), name: "dang-do-concert", wait: 1)
         _ = try await snapshot(SelfTestView(state: .finished(concert), kind: .concert, onCancel: {}, onClose: {}),
                                name: "ket-qua-concert", wait: 1)
@@ -218,7 +218,7 @@ final class PipelineTests: XCTestCase {
 
     /// Cảnh concert thay hẳn hình camera, đúng cỡ, và quay ra video được.
     func testRecordsConcertScene() async throws {
-        let scene = StressScene(load: StressLoad(front: 1...3, back: 0...0, beauty: false, busy: true))
+        let scene = StressScene(load: StressLoad(front: 1...3, back: 0...0, busy: true))
         let small = try makeCameraBuffer(top: .red, bottom: .blue)
         for side in [CameraSide.back, .front] { XCTAssertTrue(scene.frame(like: small, side: side) === small, "chua ve xong thi dung hinh camera") }
         let started = Date()
@@ -799,11 +799,13 @@ final class PipelineTests: XCTestCase {
         let skin = try XCTUnwrap(button.controls.compactMap { $0 as? AVCaptureSlider }.first)
         XCTAssertEqual(pickers.map(\.selectedIndex), [1, 0, 0, 0], "Ống kính, khung lớn, bộ lọc, chế độ")
         XCTAssertEqual(skin.value, 55)
+        XCTAssertFalse(skin.isEnabled, "video chi lam dep sau khi quay")
 
         model.colorFilter = .mono
         model.mode = .photo
         button.sync()
         XCTAssertEqual(pickers.map(\.selectedIndex), [1, 0, 4, 1])
+        XCTAssertTrue(skin.isEnabled)
         // Mục "Mịn da" chỉnh camera đang hiện: ẢNH chỉ có camera sau, về VIDEO hai camera thì lại là camera trước.
         if model.supportsDualCapture {
             XCTAssertEqual(skin.value, 0)
@@ -973,19 +975,230 @@ final class PipelineTests: XCTestCase {
         settings.dualCapture = false
         XCTAssertTrue(settings.beauty(for: .back).isActive, "quay rieng camera sau van lam dep duoc")
 
+        // Lúc quay video thì không làm đẹp gì cả, kể cả khi đang bật mức làm đẹp cho ảnh.
         let model = CameraModel()
+        XCTAssertFalse(model.beautyEnabled, "nut LAM DEP khong duoc sang o che do VIDEO")
+        XCTAssertFalse(model.renderSettings.beautyFront.isActive)
+        XCTAssertFalse(model.renderSettings.beautyBack.isActive)
         guard model.supportsDualCapture else { return }
+        // ẢNH mặc định chỉ có camera sau, để nguyên cho nét.
+        model.mode = .photo
+        XCTAssertEqual(model.beautyTarget, .back)
+        XCTAssertFalse(model.beautyEnabled)
+        model.dualCapture = true
         XCTAssertEqual(model.beautyTarget, .front)
         XCTAssertTrue(model.beautyEnabled)
+        XCTAssertTrue(model.renderSettings.beautyFront.isActive)
         model.beautyBack = .standard
         model.beautyFront = .off
         XCTAssertFalse(model.beautyEnabled, "nut LAM DEP chi sang khi dang lam dep that")
         model.dualCapture = false
         XCTAssertEqual(model.beautyTarget, .back)
         XCTAssertTrue(model.beautyEnabled)
-        model.backIsMain = false
-        XCTAssertEqual(model.beautyTarget, .front)
+        model.mode = .video
         XCTAssertFalse(model.beautyEnabled)
+        XCTAssertFalse(model.renderSettings.beautyBack.isActive)
+    }
+
+    // MARK: - Làm đẹp video sau khi quay
+
+    /// Máy giả lập không nhận ra mặt, nên coi như có một mặt ở giữa vùng được đưa cho bộ tìm mặt.
+    private static let middleFace = DetectedFace(observation: VNFaceObservation(
+        boundingBox: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)))
+
+    /// Quay kép rồi mới làm đẹp: chỉ ô camera trước đổi, phần còn lại, cỡ hình, độ dài, tiếng và video gốc giữ nguyên.
+    func testBeautifiesRecordedVideo() async throws {
+        let files = try await record(frames: 30, front: .skin)
+        let url = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        XCTAssertEqual(files.areas, [BeautyArea(time: 0, rect: BeautyArea.rect(for: RenderSettings()))])
+        let bytes = try Data(contentsOf: url)
+        let params = BeautyParams(smoothing: 0.5, brightening: 1, slimming: 0.4, eyes: 0.4, teeth: 0.4)
+
+        let seen = Locked<Set<[Int]>>([]), steps = Locked<[Double]>([])
+        let beautifier = VideoBeautifier { image in
+            seen.mutate { $0.insert([image.width, image.height]) }
+            return Self.middleFace
+        }
+        let started = Date()
+        let result = try await beautifier.render(url, areas: files.areas, params: params) { value in steps.mutate { $0.append(value) } }
+        defer { try? FileManager.default.removeItem(at: result) }
+        print("lam dep 30 khung mat \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        XCTAssertEqual(seen.get(), [[324, 432]], "chi tim mat trong o camera truoc")
+        XCTAssertEqual(steps.get(), steps.get().sorted())
+        XCTAssertGreaterThan(steps.get().last ?? 0, 0.9)
+        try await checkVideo(result, minimumDuration: 0.9)
+        let lengths = [await CaptureStore.videoDuration(url) ?? 0, await CaptureStore.videoDuration(result) ?? 0]
+        XCTAssertEqual(lengths[0], lengths[1], accuracy: 0.05)
+        XCTAssertEqual(try Data(contentsOf: url), bytes, "video goc phai con nguyen")
+
+        let before = try await frame(of: url), after = try await frame(of: result)
+        let pip = Canvas.pipRectTopLeft(center: Canvas.defaultPipCenter)
+        let middle = CGPoint(x: pip.midX, y: pip.midY)
+        XCTAssertGreaterThan(pixel(after, at: middle)[1], pixel(before, at: middle)[1] + 6, "mat phai sang len")
+        for point in [CGPoint(x: 200, y: 100), CGPoint(x: 200, y: 1800), CGPoint(x: pip.midX, y: pip.maxY + 30),
+                      CGPoint(x: pip.minX - 30, y: pip.midY)] {
+            for (a, b) in zip(pixel(before, at: point), pixel(after, at: point)) {
+                XCTAssertLessThan(abs(a - b), 9, "ngoai o camera truoc phai giu nguyen: \(point)")
+            }
+        }
+
+        // Hình xem thử chỉ hiện ô camera trước, và cùng tác dụng.
+        let preview = BeautyPreview { _ in Self.middleFace }
+        let made = await preview.shot(of: url, at: 0.5, areas: files.areas, params: params)
+        let shot = try XCTUnwrap(made)
+        XCTAssertTrue(shot.hasFace && shot.isPart)
+        let pair = [try XCTUnwrap(shot.original.cgImage), try XCTUnwrap(shot.edited.cgImage)]
+        XCTAssertEqual(pair.map(\.width), [324, 324])
+        XCTAssertGreaterThan(pixel(pair[1], at: CGPoint(x: 162, y: 216))[1], pixel(pair[0], at: CGPoint(x: 162, y: 216))[1] + 6)
+        let blind = BeautyPreview { _ in nil }
+        let first = await blind.firstFace(in: url, duration: 1, areas: files.areas)
+        XCTAssertEqual(first, 0)
+        let plain = await blind.shot(of: url, at: 0.5, areas: [], params: params)
+        XCTAssertEqual(plain?.hasFace, false)
+        XCTAssertEqual(plain?.isPart, false)
+
+        // Cắt trước, làm đẹp sau: vẫn đủ hình, đủ tiếng, đúng độ dài.
+        let session = try XCTUnwrap(AVAssetExportSession(asset: AVURLAsset(url: url), presetName: AVAssetExportPresetPassthrough))
+        let piece = FileManager.default.temporaryDirectory.appendingPathComponent("cat-\(UUID().uuidString).mov")
+        session.outputURL = piece
+        session.outputFileType = .mov
+        session.timeRange = CMTimeRange(start: CMTime(value: 4, timescale: 10), end: CMTime(value: 9, timescale: 10))
+        await session.export()
+        XCTAssertEqual(session.status, .completed)
+        let short = try await beautifier.render(piece, areas: BeautyArea.trimmed(files.areas, from: 0.4), params: params)
+        try await checkVideo(short, minimumDuration: 0.4)
+        let shortLength = await CaptureStore.videoDuration(short) ?? 0
+        XCTAssertEqual(shortLength, 0.5, accuracy: 0.1)
+        for file in [piece, short] { try FileManager.default.removeItem(at: file) }
+    }
+
+    /// Làm đẹp video phải tự nhiên: mờ mụn nhưng còn vân da, tóc và nền không đổi, cổ sáng theo mặt, da nào cũng đúng.
+    /// Khuôn mặt được vẽ ra; ảnh trước / sau lưu lại để xem bằng mắt.
+    func testVideoBeautyLooksNatural() throws {
+        let context = FrameProcessor.makeContext()
+        for (name, tone) in [("da-sang", [205.0, 163, 140]), ("da-ngam", [120, 82, 64])] {
+            let picture = Portrait(skin: tone)
+            let image = CIImage(cgImage: try picture.draw())
+            func retouched(_ params: BeautyParams) throws -> CGImage {
+                let painter = BeautyPainter(context: context, params: params, interval: 0.03) { _ in picture.face }
+                return try XCTUnwrap(context.createCGImage(painter.paint(image, at: 0), from: image.extent))
+            }
+            let before = try XCTUnwrap(context.createCGImage(image, from: image.extent))
+            let soft = try retouched(.natural)
+            let full = try retouched(BeautyParams(smoothing: 1, brightening: 1, slimming: 0, eyes: 0, teeth: 0))
+            let warped = try retouched(BeautyParams(smoothing: 1, brightening: 1, slimming: 1, eyes: 1, teeth: 1))
+            for (label, shot) in [("truoc", before), ("tu-nhien", soft), ("het-thanh", full), ("het-thanh-thon", warped)] {
+                try XCTUnwrap(UIImage(cgImage: shot).pngData()).write(to: URL(fileURLWithPath: "/tmp/dualcam-\(name)-\(label).png"))
+            }
+
+            let old = Pixels(before)
+            for (label, shot, texture, spots) in [("tu nhien", soft, 0.60, 0.85), ("het thanh", full, 0.35, 0.65)] {
+                let new = Pixels(shot)
+                let kept = new.texture(in: picture.cheek) / old.texture(in: picture.cheek)
+                let left = picture.spots.map { new.spot($0) }.reduce(0, +) / picture.spots.map { old.spot($0) }.reduce(0, +)
+                func change(_ rect: CGRect) -> Double { new.mean(in: rect) - old.mean(in: rect) }
+                let face = change(picture.cheek), neck = change(picture.neck)
+                print("\(name) \(label): van da con \(kept), mun con \(left), ma +\(face), co +\(neck), toc \(change(picture.hair)), nen \(change(picture.background))")
+                XCTAssertGreaterThan(kept, texture, "\(name) \(label): mat van da, da thanh nhua")
+                XCTAssertLessThan(kept, 1.05, "\(name) \(label): van da bi dam len")
+                XCTAssertLessThan(left, spots, "\(name) \(label): mun khong mo di")
+                XCTAssertGreaterThan(face, 0.5, "\(name) \(label): da khong sang len")
+                XCTAssertLessThan(face, 32, "\(name) \(label): sang qua muc")
+                XCTAssertEqual(neck, face, accuracy: max(2.5, face * 0.4), "\(name) \(label): mat va co lech mau")
+                for (place, rect) in [("toc", picture.hair), ("nen", picture.background), ("nen sat mat", picture.besideFace)] {
+                    XCTAssertEqual(change(rect), 0, accuracy: 1.5, "\(name) \(label): \(place) bi doi theo")
+                }
+            }
+        }
+    }
+
+    /// Mặt hiện ra hay mất dấu: tác dụng đổi dần, không bật tắt cái phụt.
+    func testVideoBeautyFadesIn() throws {
+        let context = FrameProcessor.makeContext()
+        let image = CIImage(cvPixelBuffer: try makeCameraBuffer(top: .skin, bottom: .skin))
+        var visible = false
+        let painter = BeautyPainter(context: context, params: BeautyParams(smoothing: 0, brightening: 1, slimming: 0, eyes: 0, teeth: 0),
+                                    interval: 0.03) { _ in visible ? Self.middleFace : nil }
+        func green(at seconds: Double) throws -> Int {
+            let shot = try XCTUnwrap(context.createCGImage(painter.paint(image, at: seconds), from: image.extent))
+            return pixel(shot, at: CGPoint(x: 540, y: 960))[1]
+        }
+        let plain = try green(at: 0)
+        visible = true
+        let rising = try [0.1, 0.2, 0.3, 0.5].map(green)
+        XCTAssertEqual(rising, rising.sorted())
+        XCTAssertGreaterThan(rising[3], plain + 6)
+        XCTAssertLessThan(rising[0], rising[3] - 2, "khong duoc bat len ngay: \(plain) \(rising)")
+        visible = false
+        let falling = try [0.6, 1.0].map(green)
+        XCTAssertLessThan(falling[0], rising[3] + 1)
+        XCTAssertGreaterThan(falling[0], plain, "khong duoc tat ngay: \(plain) \(falling)")
+        XCTAssertEqual(falling[1], plain)
+        XCTAssertEqual(painter.touched, 4)
+    }
+
+    /// Đổi kiểu ghép giữa chừng, có tạm dừng: chỗ của camera trước được ghi đúng giây trong file, cắt video thì dời theo.
+    @MainActor
+    func testRemembersWhereFrontCameraIs() async throws {
+        let files = try await record(frames: 40, pauseBetween: 10..<20) { index, processor in
+            if index == 20 { processor.settings.mutate { $0.layout = .split } }
+            if index == 30 { processor.settings.mutate { $0.backIsMain = false } }
+        }
+        let url = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        let low = CGRect(x: 0, y: 0, width: 1, height: 0.5), high = CGRect(x: 0, y: 0.5, width: 1, height: 0.5)
+        XCTAssertEqual(files.areas.map(\.rect), [BeautyArea.rect(for: RenderSettings()), low, high])
+        for (area, time) in zip(files.areas, [0, 1.0 / 3, 2.0 / 3]) { XCTAssertEqual(area.time, time, accuracy: 0.04) }
+        XCTAssertEqual(BeautyArea.rect(in: files.areas, at: 0.5), low)
+        XCTAssertEqual(BeautyArea.rect(in: files.areas, at: 9), high)
+        XCTAssertEqual(BeautyArea.rect(in: [], at: 1), BeautyArea.full, "video cu: lam dep ca hinh")
+        let cut = BeautyArea.trimmed(files.areas, from: 0.5)
+        XCTAssertEqual(cut.map(\.rect), [low, high])
+        XCTAssertEqual(cut[1].time, files.areas[2].time - 0.5, accuracy: 0.001)
+
+        var single = RenderSettings()
+        single.dualCapture = false
+        XCTAssertEqual(BeautyArea.rect(for: single), BeautyArea.full)
+        single.dualCapture = true
+        single.backIsMain = false
+        XCTAssertEqual(BeautyArea.rect(for: single), BeautyArea.full, "camera truoc la khung lon")
+
+        // Mở lại app vẫn nhớ.
+        let store = CaptureStore()
+        let item = try XCTUnwrap(store.addVideo(movingFrom: url, assetID: "thu", label: nil, areas: files.areas))
+        defer { store.remove([item]) }
+        XCTAssertEqual(CaptureStore().items.first { $0.id == item.id }?.beautyAreas, files.areas)
+    }
+
+    /// Không có mặt nào, hoặc bấm Dừng giữa chừng: báo đúng lý do và không để lại file dở.
+    func testBeautifyStopsCleanly() async throws {
+        func leftovers() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: FileManager.default.temporaryDirectory.path)
+                .filter { $0.hasPrefix("DualCam-dep-") }
+        }
+        let files = try await record(frames: 30)
+        let url = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        let old = try leftovers()
+        do {
+            _ = try await VideoBeautifier { _ in nil }.render(url, areas: files.areas, params: .standard)
+            XCTFail("khong co mat thi phai bao")
+        } catch {
+            XCTAssertEqual(error as? VideoBeautifier.Problem, .noFace)
+        }
+        let task = Task {
+            try await VideoBeautifier { _ in
+                Thread.sleep(forTimeInterval: 0.2)
+                return Self.middleFace
+            }.render(url, areas: files.areas, params: .standard)
+        }
+        try await Task.sleep(nanoseconds: 700_000_000)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("da dung thi khong duoc ra video")
+        } catch {
+            XCTAssertTrue(error is CancellationError, "\(error)")
+        }
+        XCTAssertEqual(try leftovers(), old)
     }
 
     // MARK: - Quay và chụp với hình giả
@@ -996,12 +1209,13 @@ final class PipelineTests: XCTestCase {
 
     private func record(frames: Int, pauseBetween: Range<Int>? = nil,
                         settings: RenderSettings = RenderSettings(), backScale: Int = 1,
-                        fourK: Bool = false, stress: StressScene? = nil) async throws -> RecordedFiles {
+                        fourK: Bool = false, stress: StressScene? = nil, front color: YCC = .green,
+                        beforeFrame: ((Int, FrameProcessor) -> Void)? = nil) async throws -> RecordedFiles {
         let processor = makeProcessor()
         processor.settings.set(settings)
         processor.setStress(stress)
         let back = try makeCameraBuffer(top: .red, bottom: .blue, scale: backScale)
-        let front = try makeCameraBuffer(top: .green, bottom: .green)
+        let front = try makeCameraBuffer(top: color, bottom: color)
         let audio: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVNumberOfChannelsKey: 1,
@@ -1016,6 +1230,7 @@ final class PipelineTests: XCTestCase {
         if let startError { throw startError }
 
         for index in 0..<frames {
+            beforeFrame?(index, processor)
             if index == pauseBetween?.lowerBound { processor.pauseRecording() }
             if index == pauseBetween?.upperBound { processor.resumeRecording() }
             let time = CMTime(value: 30_000 + CMTimeValue(index), timescale: 30)

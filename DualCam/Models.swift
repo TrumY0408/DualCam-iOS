@@ -71,9 +71,16 @@ struct BeautyParams: Equatable {
     static let standard = BeautyParams()
     /// Không làm đẹp: hình giữ nguyên độ nét của camera.
     static let off = BeautyParams(smoothing: 0, brightening: 0, slimming: 0, eyes: 0, teeth: 0)
+    /// Mức mở đầu khi làm đẹp video đã quay: đỡ mụn, đều da, người xem không nhận ra là có sửa.
+    static let natural = BeautyParams(smoothing: 0.45, brightening: 0.2, slimming: 0, eyes: 0, teeth: 0)
 
     var isActive: Bool {
         smoothing > 0.001 || brightening > 0.001 || slimming > 0.001 || eyes > 0.001 || teeth > 0.001
+    }
+
+    func scaled(by share: Double) -> BeautyParams {
+        BeautyParams(smoothing: smoothing * share, brightening: brightening * share, slimming: slimming * share,
+                     eyes: eyes * share, teeth: teeth * share)
     }
 }
 
@@ -94,6 +101,39 @@ struct RenderSettings {
     func beauty(for side: CameraSide) -> BeautyParams {
         if side == .front { return beautyFront }
         return dualCapture ? .off : beautyBack
+    }
+}
+
+/// Từ giây `time` của video, camera cần làm đẹp nằm ở `rect` trên khung (chuẩn hoá 0...1, gốc dưới-trái như Core Image).
+/// Ghi lại lúc quay để làm đẹp sau khi quay vẫn đúng người, kể cả khi ô nhỏ bị kéo đi hay đổi kiểu ghép giữa chừng.
+struct BeautyArea: Codable, Equatable {
+    let time: Double
+    let rect: CGRect
+
+    static let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// Giờ của khung trong file bị làm tròn: cho lệch chưa tới một phần tư khung ở 60 hình/giây.
+    private static let slack = 0.004
+
+    /// Cùng cách chọn với `RenderSettings.beauty`: hai camera cùng hiện thì camera trước, một camera thì cả hình.
+    static func rect(for s: RenderSettings) -> CGRect {
+        guard s.dualCapture, s.backIsMain || s.layout == .split else { return full }
+        let size = Canvas.size
+        let spot = s.layout == .pip
+            ? Canvas.pipRectCI(center: s.pipCenter, shape: s.shape)
+            : CGRect(x: 0, y: s.backIsMain ? 0 : size.height / 2, width: size.width, height: size.height / 2)
+        return CGRect(x: spot.minX / size.width, y: spot.minY / size.height,
+                      width: spot.width / size.width, height: spot.height / size.height)
+    }
+
+    static func rect(in areas: [BeautyArea], at seconds: Double) -> CGRect {
+        (areas.last { $0.time <= seconds + slack } ?? areas.first)?.rect ?? full
+    }
+
+    /// Các vùng của đoạn cắt bắt đầu từ giây `start`.
+    static func trimmed(_ areas: [BeautyArea], from start: Double) -> [BeautyArea] {
+        guard !areas.isEmpty else { return [] }
+        return [BeautyArea(time: 0, rect: rect(in: areas, at: start))]
+            + areas.filter { $0.time > start + slack }.map { BeautyArea(time: $0.time - start, rect: $0.rect) }
     }
 }
 

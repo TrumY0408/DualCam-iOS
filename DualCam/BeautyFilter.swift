@@ -98,6 +98,102 @@ final class BeautyFilter {
         return result.cropped(to: extent)
     }
 
+    // MARK: - Làm đẹp tự nhiên cho video đã quay
+
+    /// Kiểu nhẹ tay, không lộ vết sửa, cho video làm đẹp sau khi quay (không cần kịp 60 hình/giây):
+    /// - chỉ mờ mụn, vết thâm, chỗ da không đều; vân da và lỗ chân lông được trả lại nên da không thành nhựa,
+    /// - chỉ đụng chỗ có màu da (`skin`, xem `SkinTone`): tóc, râu, kính, nền không bị mờ hay sáng theo,
+    /// - làm sáng phần tối và vừa, giữ độ tươi của da; cổ và tai sáng theo để mặt không trắng hơn cổ,
+    /// - thon mặt, to mắt, trắng răng nhẹ hơn kiểu chụp ảnh, kéo hết thanh vẫn giống người thật.
+    func retouch(_ image: CIImage, face: DetectedFace, skin: Data, params: BeautyParams) -> CIImage {
+        let extent = image.extent
+        guard extent.width > 0, extent.height > 0, params.isActive else { return image }
+        let shape = FaceShape(face: face, extent: extent)
+        let size = shape.box.width
+        let drop = shape.box.height * 0.35
+        // Mặt, tai và cổ.
+        let head = Oval(center: CGPoint(x: shape.center.x + sin(shape.angle) * drop, y: shape.center.y - cos(shape.angle) * drop),
+                        radii: CGSize(width: size * 1.15, height: shape.box.height * 1.45))
+        let reach = max(head.radii.width, head.radii.height)
+        let region = CGRect(x: head.center.x - reach, y: head.center.y - reach, width: reach * 2, height: reach * 2)
+            .union(shape.bounds)
+            .intersection(extent)
+            .integral
+        guard !region.isNull, region.width > 1, region.height > 1 else { return image }
+
+        func blur(_ picture: CIImage, _ sigma: CGFloat) -> CIImage {
+            picture.clampedToExtent().applyingGaussianBlur(sigma: Double(sigma)).cropped(to: extent)
+        }
+        /// a - b, chỗ âm thành 0.
+        func minus(_ a: CIImage, _ b: CIImage) -> CIImage {
+            b.applyingFilter("CISubtractBlendMode", parameters: [kCIInputBackgroundImageKey: a]).applyingFilter("CIColorClamp")
+        }
+
+        let looksLikeSkin = blur(blur(image, max(1, size * 0.008))
+            .applyingFilter("CIColorCube", parameters: ["inputCubeDimension": SkinTone.cubeSide, "inputCubeData": skin]), max(1, size * 0.012))
+        var result = image
+
+        if params.smoothing > 0.001 {
+            let amount = CGFloat(params.smoothing)
+            // Ba lớp: vân da (nhỏ hơn `light`), mụn và vết không đều (giữa `light` và `base`), khối sáng tối (`base`).
+            let light = blur(image, max(0.8, size * 0.004))
+            let half = image.transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+            let base = half.clampedToExtent()
+                .applyingGaussianBlur(sigma: Double(max(1, size * (0.012 + 0.022 * amount) * 0.5)))
+                .cropped(to: half.extent)
+                .transformed(by: CGAffineTransform(scaleX: 2, y: 2))
+                .cropped(to: extent)
+            // Trọng số giữ cạnh: 1 ở vùng phẳng, về 0 ở cạnh mạnh (viền mũi, tóc, kính).
+            let edges = light
+                .applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: base])
+                .applyingFilter("CIMaximumComponent")
+                .applyingFilter("CIColorMatrix", parameters: [
+                    "inputRVector": CIVector(x: -5, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: -5, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: -5, w: 0),
+                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                    "inputBiasVector": CIVector(x: 1, y: 1, z: 1, w: 0)
+                ])
+                .applyingFilter("CIColorClamp")
+            // Bỏ lớp giữa, trả lại phần lớn vân da.
+            let texture = 0.9 - 0.3 * params.smoothing
+            let lighter = Self.scale(minus(image, light), by: texture)
+                .applyingFilter("CILinearDodgeBlendMode", parameters: [kCIInputBackgroundImageKey: base])
+            let evened = minus(lighter, Self.scale(minus(light, image), by: texture))
+
+            let face = Self.multiply(Self.ellipse(center: shape.center, radii: shape.radii, angle: shape.angle,
+                                                  inside: .white, outside: .black, softness: 0.35), Self.featureHoles(shape))
+            let mask = Self.scale(Self.multiply(Self.multiply(face, looksLikeSkin), blur(edges, max(1, size * 0.006))),
+                                  by: 0.25 + 0.65 * params.smoothing)
+            result = evened
+                .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask])
+                .cropped(to: region)
+                .composited(over: image)
+        }
+
+        if params.brightening > 0.001 {
+            let around = Self.ellipse(center: head.center, radii: head.radii, angle: shape.angle,
+                                      inside: .white, outside: .black, softness: 0.7)
+            result = result
+                .applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 - 0.18 * params.brightening])
+                .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + 0.15 * params.brightening])
+                .applyingFilter("CIBlendWithMask", parameters: [
+                    kCIInputBackgroundImageKey: result,
+                    kCIInputMaskImageKey: Self.multiply(around, looksLikeSkin)
+                ])
+                .cropped(to: region)
+                .composited(over: result)
+        }
+
+        if params.teeth > 0.001 {
+            result = Self.whitenTeeth(result, shape: shape, amount: params.teeth * 0.6, region: region)
+        }
+        if params.slimming > 0.001 || params.eyes > 0.001 {
+            result = Self.reshape(result, shape: shape, slimming: params.slimming * 0.6, eyes: params.eyes * 0.55)
+        }
+        return result.cropped(to: extent)
+    }
+
     // MARK: - Trắng răng
 
     private static func whitenTeeth(_ image: CIImage, shape: FaceShape, amount: Double, region: CGRect) -> CIImage {
@@ -290,6 +386,87 @@ final class BeautyFilter {
             "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
             "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
         ])
+    }
+}
+
+/// Màu da đo ngay trên khuôn mặt đang làm đẹp, nên đúng với mọi màu da và ánh sáng.
+struct SkinTone {
+    static let cubeSide = 32
+    var y, cb, cr: Double
+
+    init(red: Double, green: Double, blue: Double) {
+        y = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+        cb = 0.5 + (blue - y) / 1.8556
+        cr = 0.5 + (red - y) / 1.5748
+    }
+
+    /// Lấy màu giữa (trung vị) của vùng má và mũi, để lỗ mũi hay vệt bóng sáng không làm lệch.
+    init?(picture: CGImage, face: DetectedFace) {
+        let box = face.boundingBox, width = CGFloat(picture.width), height = CGFloat(picture.height)
+        let cheeks = CGRect(x: (box.minX + box.width * 0.22) * width, y: (1 - box.minY - box.height * 0.55) * height,
+                            width: box.width * 0.56 * width, height: box.height * 0.25 * height)
+            .intersection(CGRect(x: 0, y: 0, width: width, height: height))
+        let side = 24
+        var bytes = [UInt8](repeating: 0, count: side * side * 4)
+        guard !cheeks.isNull, cheeks.width >= 2, cheeks.height >= 2, let part = picture.cropping(to: cheeks) else { return nil }
+        let drawn: Bool = bytes.withUnsafeMutableBytes { memory in
+            // Cùng không gian màu với ảnh: giữ nguyên con số, như lúc Core Image xử lý.
+            for space in [picture.colorSpace, CGColorSpaceCreateDeviceRGB()].compactMap({ $0 }) {
+                guard let context = CGContext(data: memory.baseAddress, width: side, height: side, bitsPerComponent: 8,
+                                              bytesPerRow: side * 4, space: space,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { continue }
+                context.draw(part, in: CGRect(x: 0, y: 0, width: side, height: side))
+                return true
+            }
+            return false
+        }
+        guard drawn else { return nil }
+        func middle(_ channel: Int) -> Double {
+            Double(stride(from: channel, to: bytes.count, by: 4).map { bytes[$0] }.sorted()[side * side / 2]) / 255
+        }
+        self.init(red: middle(0), green: middle(1), blue: middle(2))
+    }
+
+    /// Đi dần về màu vừa đo, để độ sáng của da không nháy theo từng khung.
+    func moved(toward next: SkinTone, by share: Double) -> SkinTone {
+        var result = self
+        result.y += (next.y - y) * share
+        result.cb += (next.cb - cb) * share
+        result.cr += (next.cr - cr) * share
+        return result
+    }
+
+    func distance(to other: SkinTone) -> Double {
+        max(abs(y - other.y), abs(cb - other.cb), abs(cr - other.cr))
+    }
+
+    /// Bảng màu cho `CIColorCube`: trắng với màu giống da, đen với màu khác, chuyển dần ở giữa.
+    func cube() -> Data {
+        func ramp(_ value: Double, _ from: Double, _ to: Double) -> Double {
+            let t = min(1, max(0, (value - from) / (to - from)))
+            return t * t * (3 - 2 * t)
+        }
+        // Da càng nhạt màu thì khoảng cho phép càng hẹp.
+        let strength = hypot(cb - 0.5, cr - 0.5)
+        let near = max(0.03, strength * 0.55), far = max(0.06, strength * 1.05)
+        let side = Self.cubeSide, last = Double(side - 1)
+        var values = [Float](repeating: 1, count: side * side * side * 4)
+        var index = 0
+        for blue in 0..<side {
+            for green in 0..<side {
+                for red in 0..<side {
+                    let color = SkinTone(red: Double(red) / last, green: Double(green) / last, blue: Double(blue) / last)
+                    let same = 1 - ramp(hypot(color.cb - cb, color.cr - cr), near, far)
+                    // Tối hơn da nhiều là tóc, mày, râu, bóng đổ.
+                    let weight = Float(same * ramp(color.y, y * 0.40, y * 0.70))
+                    values[index] = weight
+                    values[index + 1] = weight
+                    values[index + 2] = weight
+                    index += 4
+                }
+            }
+        }
+        return values.withUnsafeBufferPointer { Data(buffer: $0) }
     }
 }
 

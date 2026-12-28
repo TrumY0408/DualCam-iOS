@@ -9,14 +9,13 @@ struct StressLoad {
     /// Số khuôn mặt trong hình từng camera, thay đổi liên tục trong khoảng này.
     let front: ClosedRange<Int>
     let back: ClosedRange<Int>
-    let beauty: Bool
     /// Thêm việc nền cho máy bận và nóng lên.
     let busy: Bool
 }
 
 /// Cảnh concert giả cho bài tự đo máy: nền tối, đèn quét và chớp, nhiễu hạt, đám đông ra vào khung liên tục.
 /// Camera thật vẫn chạy và giữ nhịp, chỉ hình bị thay; Vision vẫn chạy trên từng khung, chỉ danh sách mặt bị thay. Nhờ vậy
-/// phần nhận diện, làm đẹp, ghép khung và ghi video đều chịu tải như lúc quay thật.
+/// phần nhận diện, ghép khung và ghi video đều chịu tải như lúc quay thật.
 final class StressScene {
     let load: Locked<StressLoad>
 
