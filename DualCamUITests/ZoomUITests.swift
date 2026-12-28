@@ -20,14 +20,19 @@ final class ZoomUITests: XCTestCase {
             let text = (zoom.value as? String ?? "").replacingOccurrences(of: "x", with: "")
             return Double(text.replacingOccurrences(of: ",", with: ".")) ?? -1
         }
+        /// Máy giả lập có khi mất vài giây mới hiện số mới.
+        func settled(_ expected: Double) -> Double {
+            for _ in 0..<20 where value() != expected { usleep(500_000) }
+            return value()
+        }
         XCTAssertEqual(value(), 1)
         try save("zoom-1-hang-nut")
 
         // Chạm: nút đang chọn luôn nằm giữa, nút kế bên cách 41 điểm.
         point(41).tap()
-        XCTAssertEqual(value(), 2)
+        XCTAssertEqual(settled(2), 2)
         point(-41).tap()
-        XCTAssertEqual(value(), 1)
+        XCTAssertEqual(settled(1), 1)
 
         // Giữ nhẹ số 1x cho vòng hiện ra rồi vuốt chậm sang trái: zoom lớn dần, nhấc tay thì đứng yên.
         point(0).press(forDuration: 0.6, thenDragTo: point(-100), withVelocity: .slow, thenHoldForDuration: 0.4)

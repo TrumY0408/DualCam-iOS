@@ -1112,6 +1112,29 @@ final class PipelineTests: XCTestCase {
         }
     }
 
+    /// Mức mở đầu (không thon mặt, không to mắt) là mức hay dùng nhất. Từng mất hơn 200 giây cho khung đầu trên máy giả lập,
+    /// vì Core Image gộp cả chuỗi vào một bộ lọc rồi mới biên dịch.
+    func testNaturalBeautyStartsQuickly() throws {
+        let context = FrameProcessor.makeContext()
+        let image = CIImage(cvPixelBuffer: try makeCameraBuffer(top: .skin, bottom: .skin))
+        let areas = [BeautyArea(time: 0, rect: BeautyArea.rect(for: RenderSettings()))]
+        let target = try makeCameraBuffer(top: .skin, bottom: .skin)
+        for (name, params) in [("muc mo dau", BeautyParams.natural),
+                               ("du thu", BeautyParams(smoothing: 0.45, brightening: 0.9, slimming: 0.4, eyes: 0.4, teeth: 0.4))] {
+            let painter = BeautyPainter(context: context, params: params, areas: areas, interval: 0.03) { _ in Self.middleFace }
+            let times: [Int] = try (0..<5).map { index -> Int in
+                let started = Date()
+                let destination = CIRenderDestination(pixelBuffer: target)
+                destination.colorSpace = nil
+                _ = try context.startTask(toRender: painter.paint(image, at: Double(index) / 30), to: destination).waitUntilCompleted()
+                return Int(Date().timeIntervalSince(started) * 1000)
+            }
+            print("lam dep \(name): tung khung \(times) ms")
+            XCTAssertLessThan(times[0], 45_000, "\(name): khung dau qua lau")
+            XCTAssertLessThan(times[4], 10_000, "\(name): khung sau van phai bien dich lai")
+        }
+    }
+
     /// Mặt hiện ra hay mất dấu: tác dụng đổi dần, không bật tắt cái phụt.
     func testVideoBeautyFadesIn() throws {
         let context = FrameProcessor.makeContext()
@@ -1245,6 +1268,8 @@ final class PipelineTests: XCTestCase {
             try await Task.sleep(nanoseconds: 60_000_000)
             // Máy giả lập dựng hình chậm: đợi xong khung này để không bị bỏ khung.
             while processor.inFlight.get() > 0 { try await Task.sleep(nanoseconds: 5_000_000) }
+            let asked = Date()
+            while !processor.recorderIsReady, Date().timeIntervalSince(asked) < 3 { try await Task.sleep(nanoseconds: 10_000_000) }
         }
         return await withCheckedContinuation { continuation in
             processor.stopRecording { continuation.resume(returning: $0) }

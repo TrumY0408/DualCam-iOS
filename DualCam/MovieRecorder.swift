@@ -136,6 +136,9 @@ final class MovieRecorder {
 
     // MARK: - Ghi
 
+    /// Nhận được khung tiếp theo ngay.
+    var isReady: Bool { videoInput.isReadyForMoreMediaData }
+
     /// Ghi một khung đã dựng sẵn, đúng kiểu điểm ảnh đã chọn lúc mở file. Khung khác cỡ (còn sót từ lúc chưa bấm quay
     /// 4K) thì bỏ qua. Trả về false khi khung cần ghi mà bộ ghi không kịp nhận.
     @discardableResult

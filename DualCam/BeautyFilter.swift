@@ -129,8 +129,12 @@ final class BeautyFilter {
             b.applyingFilter("CISubtractBlendMode", parameters: [kCIInputBackgroundImageKey: a]).applyingFilter("CIColorClamp")
         }
 
-        let looksLikeSkin = blur(blur(image, max(1, size * 0.008))
-            .applyingFilter("CIColorCube", parameters: ["inputCubeDimension": SkinTone.cubeSide, "inputCubeData": skin]), max(1, size * 0.012))
+        /// Dựng xong bước này rồi mới sang bước sau. Để Core Image gộp hết vào một bộ lọc thì biên dịch rất lâu, nhất là khi
+        /// không thon mặt (nắn hình vốn tự tách bước).
+        func done(_ picture: CIImage) -> CIImage { picture.cropped(to: region).insertingIntermediate(cache: false) }
+
+        let looksLikeSkin = done(blur(blur(image, max(1, size * 0.008))
+            .applyingFilter("CIColorCube", parameters: ["inputCubeDimension": SkinTone.cubeSide, "inputCubeData": skin]), max(1, size * 0.012)))
         var result = image
 
         if params.smoothing > 0.001 {
@@ -165,23 +169,21 @@ final class BeautyFilter {
                                                   inside: .white, outside: .black, softness: 0.35), Self.featureHoles(shape))
             let mask = Self.scale(Self.multiply(Self.multiply(face, looksLikeSkin), blur(edges, max(1, size * 0.006))),
                                   by: 0.25 + 0.65 * params.smoothing)
-            result = evened
-                .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask])
-                .cropped(to: region)
+            result = done(evened
+                .applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: mask]))
                 .composited(over: image)
         }
 
         if params.brightening > 0.001 {
             let around = Self.ellipse(center: head.center, radii: head.radii, angle: shape.angle,
                                       inside: .white, outside: .black, softness: 0.7)
-            result = result
+            result = done(result
                 .applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 - 0.18 * params.brightening])
                 .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + 0.15 * params.brightening])
                 .applyingFilter("CIBlendWithMask", parameters: [
                     kCIInputBackgroundImageKey: result,
                     kCIInputMaskImageKey: Self.multiply(around, looksLikeSkin)
-                ])
-                .cropped(to: region)
+                ]))
                 .composited(over: result)
         }
 

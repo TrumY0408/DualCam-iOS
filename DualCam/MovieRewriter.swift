@@ -153,14 +153,22 @@ final class MovieRewriter {
 
         let group = DispatchGroup()
         let count = Locked(0), lastFrame = Locked(Date())
+        // Cho nhật ký: đang ở khâu nào, khung nào lâu nhất.
+        let stage = Locked("cho bo nen"), slowest = Locked((frame: 0, seconds: 0.0))
         let length = max(0.001, source.duration.seconds)
         Self.pump(sink.video, writer: writer, group: group) {
+            let started = Date()
+            stage.set("doc hinh")
+            defer { stage.set("cho bo nen") }
             guard !isCancelled(), let sample = frames.copyNextSampleBuffer() else { return false }
+            stage.set("dung hinh")
             guard let picture = CMSampleBufferGetImageBuffer(sample) else { return true }
             let time = CMSampleBufferGetPresentationTimeStamp(sample)
             guard let pool = sink.pixels.pixelBufferPool,
                   let drawn = self.draw(picture, source: source, pool: pool, paint: { paint($0, time.seconds) }),
                   sink.pixels.append(drawn, withPresentationTime: time) else { return false }
+            let spent = Date().timeIntervalSince(started)
+            if spent > slowest.get().seconds { slowest.set((frame: count.get(), seconds: spent)) }
             count.mutate { $0 += 1 }
             lastFrame.set(Date())
             progress(min(1, max(0, time.seconds / length)))
@@ -176,6 +184,7 @@ final class MovieRewriter {
             // Bộ ghi hỏng (thường vì app bị đưa ra nền) thì không gọi lại nữa: thôi ngay, khỏi chờ.
             let stuck = Date().timeIntervalSince(lastFrame.get()) > Self.patience
             guard writer.status == .writing, !stuck else {
+                Log.save.error("dung phim dung lai: khau \(stage.get(), privacy: .public), da xong \(count.get()) khung")
                 reader.cancelReading()
                 throw writer.error ?? Failure(reason: "dung phim bi ket")
             }
@@ -192,6 +201,8 @@ final class MovieRewriter {
         closed.wait()
         guard writer.status == .completed else { throw writer.error ?? Failure(reason: "khong dong duoc file") }
         finished = true
+        let worst = slowest.get()
+        Log.save.notice("dung phim xong: \(count.get()) khung, lau nhat khung \(worst.frame): \(Int(worst.seconds * 1000)) ms")
     }
 
     private func draw(_ frame: CVPixelBuffer, source: Source, pool: CVPixelBufferPool, paint: (CIImage) -> CIImage) -> CVPixelBuffer? {

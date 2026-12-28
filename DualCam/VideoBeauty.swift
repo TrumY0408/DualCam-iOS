@@ -246,10 +246,15 @@ actor BeautyPreview {
             generator.appliesPreferredTrackTransform = true
             // Video lấy từ Thư viện có khi quay ngang.
             generator.maximumSize = CGSize(width: Canvas.size.height, height: Canvas.size.height)
-            generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 10)
-            generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 10)
-            guard let found = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image else { return nil }
-            return StillPicture(found)
+            // Tiếng có khi dài hơn hình: quanh giây đó không còn khung nào thì lấy khung gần nhất.
+            for slack in [CMTime(value: 1, timescale: 10), .positiveInfinity] where !Task.isCancelled {
+                generator.requestedTimeToleranceBefore = slack
+                generator.requestedTimeToleranceAfter = slack
+                if let found = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image {
+                    return StillPicture(found)
+                }
+            }
+            return nil
         }
     }
 }

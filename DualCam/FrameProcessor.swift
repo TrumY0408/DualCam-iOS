@@ -75,6 +75,10 @@ final class FrameProcessor {
     /// Số khung đang xử lý.
     let inFlight = Locked(0)
     private let maxInFlight = 3
+    #if DEBUG
+    /// Bộ ghi video nhận được khung tiếp theo ngay. Bài kiểm thử đợi chỗ này: bộ nén của máy giả lập chậm, hay bỏ khung.
+    var recorderIsReady: Bool { outputQueue.sync { recorder?.isReady ?? true } }
+    #endif
 
     /// Bộ dựng hình dùng GPU. Không đổi không gian màu: xử lý thẳng màu camera, bớt hai lần quy đổi
     /// cho mỗi điểm ảnh.
