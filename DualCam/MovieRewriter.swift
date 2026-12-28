@@ -70,7 +70,11 @@ final class MovieRewriter {
     }
 
     /// Không có khung nào mới trong bấy nhiêu giây thì coi như kẹt.
+    #if targetEnvironment(simulator)
+    private static let patience: TimeInterval = 180
+    #else
     private static let patience: TimeInterval = 60
+    #endif
     private let context: CIContext
 
     init(context: CIContext) {
@@ -153,8 +157,8 @@ final class MovieRewriter {
 
         let group = DispatchGroup()
         let count = Locked(0), lastFrame = Locked(Date())
-        // Cho nhật ký: đang ở khâu nào, khung nào lâu nhất.
-        let stage = Locked("cho bo nen"), slowest = Locked((frame: 0, seconds: 0.0))
+        // Cho nhật ký: đang ở khâu nào; khung lâu nhất mất bao nhiêu giây để chờ bộ nén, đọc, dựng, ghi.
+        let stage = Locked("cho bo nen"), slowest = Locked((frame: 0, parts: [0.0]))
         let length = max(0.001, source.duration.seconds)
         Self.pump(sink.video, writer: writer, group: group) {
             let started = Date()
@@ -162,13 +166,17 @@ final class MovieRewriter {
             defer { stage.set("cho bo nen") }
             guard !isCancelled(), let sample = frames.copyNextSampleBuffer() else { return false }
             stage.set("dung hinh")
+            let read = Date()
             guard let picture = CMSampleBufferGetImageBuffer(sample) else { return true }
             let time = CMSampleBufferGetPresentationTimeStamp(sample)
             guard let pool = sink.pixels.pixelBufferPool,
-                  let drawn = self.draw(picture, source: source, pool: pool, paint: { paint($0, time.seconds) }),
-                  sink.pixels.append(drawn, withPresentationTime: time) else { return false }
-            let spent = Date().timeIntervalSince(started)
-            if spent > slowest.get().seconds { slowest.set((frame: count.get(), seconds: spent)) }
+                  let drawn = self.draw(picture, source: source, pool: pool, paint: { paint($0, time.seconds) }) else { return false }
+            stage.set("ghi hinh")
+            let ready = Date()
+            guard sink.pixels.append(drawn, withPresentationTime: time) else { return false }
+            let parts = [started.timeIntervalSince(lastFrame.get()), read.timeIntervalSince(started), ready.timeIntervalSince(read),
+                         Date().timeIntervalSince(ready)]
+            if parts.reduce(0, +) > slowest.get().parts.reduce(0, +) { slowest.set((frame: count.get(), parts: parts)) }
             count.mutate { $0 += 1 }
             lastFrame.set(Date())
             progress(min(1, max(0, time.seconds / length)))
@@ -201,8 +209,8 @@ final class MovieRewriter {
         closed.wait()
         guard writer.status == .completed else { throw writer.error ?? Failure(reason: "khong dong duoc file") }
         finished = true
-        let worst = slowest.get()
-        Log.save.notice("dung phim xong: \(count.get()) khung, lau nhat khung \(worst.frame): \(Int(worst.seconds * 1000)) ms")
+        let worst = slowest.get(), parts = worst.parts.map { String(Int($0 * 1000)) }.joined(separator: "+")
+        Log.save.notice("dung phim xong: \(count.get()) khung, lau nhat khung \(worst.frame): cho+doc+dung+ghi=\(parts, privacy: .public) ms")
     }
 
     private func draw(_ frame: CVPixelBuffer, source: Source, pool: CVPixelBufferPool, paint: (CIImage) -> CIImage) -> CVPixelBuffer? {

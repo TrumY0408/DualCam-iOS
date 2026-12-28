@@ -1112,8 +1112,8 @@ final class PipelineTests: XCTestCase {
         }
     }
 
-    /// Mức mở đầu (không thon mặt, không to mắt) là mức hay dùng nhất. Từng mất hơn 200 giây cho khung đầu trên máy giả lập,
-    /// vì Core Image gộp cả chuỗi vào một bộ lọc rồi mới biên dịch.
+    /// Khung đầu phải biên dịch bộ lọc nhưng không được quá lâu, các khung sau dùng lại. Mức mở đầu không thon mặt, to mắt
+    /// nên chuỗi bộ lọc khác với mức đủ thứ: đo cả hai.
     func testNaturalBeautyStartsQuickly() throws {
         let context = FrameProcessor.makeContext()
         let image = CIImage(cvPixelBuffer: try makeCameraBuffer(top: .skin, bottom: .skin))
