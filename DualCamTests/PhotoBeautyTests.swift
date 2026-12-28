@@ -254,7 +254,11 @@ final class PhotoBeautyTests: XCTestCase {
                 }
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            for _ in 0..<200 where !input.isReadyForMoreMediaData { try await Task.sleep(nanoseconds: 10_000_000) }
+            for _ in 0..<600 where !input.isReadyForMoreMediaData && writer.status == .writing { try await Task.sleep(nanoseconds: 50_000_000) }
+            // Đưa khung vào lúc bộ ghi chưa sẵn sàng thì iOS làm văng app.
+            guard input.isReadyForMoreMediaData else {
+                throw XCTSkip("bo nen HDR 10 bit cua may nay dung o khung \(index): \(writer.status.rawValue) \(String(describing: writer.error))")
+            }
             guard pixels.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(index), timescale: 30)) else {
                 throw XCTSkip("may nay khong ghi duoc HDR 10 bit: \(String(describing: writer.error))")
             }
