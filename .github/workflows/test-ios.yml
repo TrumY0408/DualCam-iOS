@@ -14,9 +14,12 @@ on:
       repeat:
         description: "Chạy lặp lại bao nhiêu lần, để soi bài lúc đạt lúc trượt (bỏ trống = một lần)"
         default: ""
+      lan:
+        description: "Số bất kỳ, để chạy cùng một bài trên nhiều máy một lúc mà không huỷ nhau"
+        default: ""
 
 concurrency:
-  group: kiem-thu-${{ github.ref }}-${{ inputs.only }}-${{ inputs.part }}
+  group: kiem-thu-${{ github.ref }}-${{ inputs.only }}-${{ inputs.part }}-${{ inputs.lan }}
   cancel-in-progress: true
 
 jobs:
@@ -87,6 +90,23 @@ jobs:
           elif [ -n "$ONLY" ]; then
             CHON=("-only-testing:$ONLY")
           fi
+          # Cứ 10 giây ghi lại tiến trình nào chiếm CPU, bộ nhớ. Máy sắp cạn bộ nhớ hoặc chạy riêng một bài quá lâu thì ngắt
+          # sớm: để nó treo hẳn thì GitHub huỷ máy và mất hết nhật ký.
+          (
+            set +e
+            HAN=$(( ${#ONLY} > 0 ? 1500 * ${REPEAT:-1} : 3000 )); BAT_DAU=$(date +%s)
+            while sleep 10; do
+              DA=$(( $(date +%s) - BAT_DAU ))
+              TRAO=$(sysctl -n vm.swapusage | sed -E 's/.*used = ([0-9]+).*/\1/')
+              TRONG=$(memory_pressure -Q | awk '/percentage/ { print $NF }')
+              echo "+${DA}s trao=${TRAO}M trong=${TRONG} | $(ps -Axo pcpu=,rss=,comm= -r | head -6 | awk '{ n = split($0, a, "/"); printf "%s %s%% %dM; ", a[n], $1, $2 / 1024 }')| $(ps -Axo rss=,comm= -m | head -4 | awk '{ n = split($0, a, "/"); printf "%s %dM; ", a[n], $1 / 1024 }')"
+              if [ "$TRAO" -gt 10000 ] || [ "$DA" -gt "$HAN" ]; then
+                echo "NGAT: trao=${TRAO}M sau ${DA}s"
+                pkill -9 -x DualCam; sleep 5; pkill -9 -x xcodebuild
+                break
+              fi
+            done
+          ) > /tmp/tai-may.txt 2>&1 &
           xcodebuild test-without-building \
             -project DualCam.xcodeproj -scheme DualCam \
             -destination "id=$UDID" -derivedDataPath build \
@@ -96,7 +116,7 @@ jobs:
         if: always()
         run: |
           mkdir -p giao-dien
-          cp /tmp/dualcam-*.png giao-dien/ || true
+          cp /tmp/dualcam-*.png /tmp/tai-may.txt giao-dien/ || true
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -110,3 +130,7 @@ jobs:
         run: |
           xcrun simctl spawn "$UDID" log show --last 15m --style compact \
             --predicate 'subsystem == "vn.appcamera.dualcam"' | tail -80 || true
+
+      - name: Tải của máy
+        if: always()
+        run: cat /tmp/tai-may.txt || true
