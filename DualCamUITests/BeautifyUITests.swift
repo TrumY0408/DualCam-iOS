@@ -1,5 +1,18 @@
 import XCTest
 
+extension XCUIElement {
+    /// Đợi mà chỉ thỉnh thoảng mới nhìn. `waitForExistence` đọc cả màn hình mỗi giây, máy giả lập dựng hình bằng CPU nên
+    /// phần làm đẹp chậm đi nhiều lần.
+    @MainActor
+    func appears(within seconds: Int, every step: UInt32 = 20) -> Bool {
+        for _ in 0..<(seconds / Int(step)) {
+            sleep(step)
+            if exists { return true }
+        }
+        return false
+    }
+}
+
 /// Làm đẹp một video trong màn xem lại, từ lúc bấm nút tới khi có video mới. Khuôn mặt là giả (`-video-mau`), vì máy giả
 /// lập không nhận ra mặt.
 final class BeautifyUITests: XCTestCase {
@@ -31,14 +44,14 @@ final class BeautifyUITests: XCTestCase {
         try save("lam-dep-2-xem-lai")
         app.buttons["Làm đẹp"].tap()
 
-        XCTAssertTrue(app.staticTexts["Giữ vào hình để so với bản gốc"].waitForExistence(timeout: 60), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Giữ vào hình để so với bản gốc"].appears(within: 180, every: 10), app.debugDescription)
         app.sliders.element(boundBy: 2).adjust(toNormalizedSliderPosition: 0.9)
         sleep(4)
         try save("lam-dep-3-chinh")
         app.buttons["Lưu"].tap()
         XCTAssertTrue(app.buttons["Dừng"].waitForExistence(timeout: 5), app.debugDescription)
         try save("lam-dep-4-dang-lam")
-        XCTAssertTrue(app.staticTexts["Đã làm đẹp"].waitForExistence(timeout: 300), app.debugDescription)
+        XCTAssertTrue(app.staticTexts["Đã làm đẹp"].appears(within: 480), app.debugDescription)
         sleep(2)
         try save("lam-dep-5-xong")
 
