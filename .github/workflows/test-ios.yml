@@ -41,8 +41,20 @@ jobs:
             brew install xcodegen
           fi
 
+      # Xcode tự quay phim màn hình khi chạy bài giao diện. Máy giả lập nén phim bằng CPU, có vòng xoay là chiếm nửa máy.
       - name: Tạo DualCam.xcodeproj
-        run: xcodegen generate
+        run: |
+          xcodegen generate
+          python3 - <<'PY'
+          import glob, xml.etree.ElementTree as ET
+          for path in glob.glob("DualCam.xcodeproj/xcshareddata/xcschemes/*.xcscheme"):
+              tree = ET.parse(path)
+              action = tree.getroot().find("TestAction")
+              action.set("preferredScreenCaptureFormat", "screenshots")
+              action.set("systemAttachmentLifetime", "keepNever")
+              tree.write(path, encoding="UTF-8", xml_declaration=True)
+              print(path, action.attrib)
+          PY
 
       - name: Chọn và bật iPhone giả lập
         run: |
@@ -99,7 +111,7 @@ jobs:
               DA=$(( $(date +%s) - BAT_DAU ))
               TRAO=$(sysctl -n vm.swapusage | sed -E 's/.*used = ([0-9]+).*/\1/')
               TRONG=$(memory_pressure -Q | awk '/percentage/ { print $NF }')
-              echo "+${DA}s trao=${TRAO}M trong=${TRONG} | $(ps -Axo pcpu=,rss=,comm= -r | head -6 | awk '{ n = split($0, a, "/"); printf "%s %s%% %dM; ", a[n], $1, $2 / 1024 }')| $(ps -Axo rss=,comm= -m | head -4 | awk '{ n = split($0, a, "/"); printf "%s %dM; ", a[n], $1 / 1024 }')"
+              echo "+${DA}s trao=${TRAO}M trong=${TRONG} | $(ps -Axo pcpu=,rss=,comm= -r 2>/dev/null | head -6 | awk '{ n = split($0, a, "/"); printf "%s %s%% %dM; ", a[n], $1, $2 / 1024 }')| $(ps -Axo rss=,comm= -m 2>/dev/null | head -4 | awk '{ n = split($0, a, "/"); printf "%s %dM; ", a[n], $1 / 1024 }')"
               if [ "$TRAO" -gt 10000 ] || [ "$DA" -gt "$HAN" ]; then
                 echo "NGAT: trao=${TRAO}M sau ${DA}s"
                 pkill -9 -x DualCam; sleep 5; pkill -9 -x xcodebuild
