@@ -57,6 +57,8 @@ final class FaceDetector {
     /// Ngưỡng tin cậy tối thiểu. Thấp = nhạy hơn.
     var minimumConfidence: Float = 0.25
     let wantsLandmarks = Locked<Bool>(true)
+    /// Bài tự đo máy: đám đông giả thay cho các mặt tìm được. Vision vẫn chạy đủ các bước để máy chịu tải như thật.
+    let simulated = Locked<(() -> [DetectedFace])?>(nil)
 
     private let queue: DispatchQueue
     private let tracker = FaceTracker()
@@ -118,6 +120,7 @@ final class FaceDetector {
         } catch {
             return nil
         }
+        if let crowd = simulated.get() { return follow(crowd(), handler, landmarks: landmarks) }
         var observations = (rectanglesRequest.results ?? []).filter { $0.confidence >= minimumConfidence }
 
         let main = tracker.mainIndex(in: observations.map(\.boundingBox))
@@ -129,6 +132,18 @@ final class FaceDetector {
         }
         var found = observations.map(DetectedFace.init(observation:))
         if let main { found[main].isMain = true }
+        return tracker.update(with: found)
+    }
+
+    private func follow(_ crowd: [DetectedFace], _ handler: VNImageRequestHandler, landmarks: Bool) -> [DetectedFace] {
+        var found = crowd
+        if let main = tracker.mainIndex(in: found.map(\.boundingBox)) {
+            if landmarks {
+                landmarksRequest.inputFaceObservations = [VNFaceObservation(boundingBox: found[main].boundingBox)]
+                try? handler.perform([landmarksRequest])
+            }
+            found[main].isMain = true
+        }
         return tracker.update(with: found)
     }
 }

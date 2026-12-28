@@ -61,6 +61,7 @@ final class CameraModel: ObservableObject {
     @Published var recordingProblem: String?
     /// Bài tự đo máy đang chạy hoặc vừa xong (nil = không có).
     @Published private(set) var selfTest: SelfTestState?
+    private(set) var selfTestKind = SelfTestKind.normal
     /// Hiện hộp thoại hướng dẫn bật quyền Ảnh.
     @Published var showPhotosAccessAlert = false
     /// Đã tự dừng quay vì iPhone sắp hết bộ nhớ.
@@ -1005,9 +1006,10 @@ final class CameraModel: ObservableObject {
     // MARK: - Tự đo máy
 
     /// Tự quay thử vài phút, ghi số hình/giây và mức nóng. Video thử bị xoá, không vào Thư viện Ảnh.
-    func startSelfTest() {
+    func startSelfTest(_ kind: SelfTestKind = .normal) {
         guard status == .running, !isRecording, selfTest == nil, supportsDualCapture else { return }
         cancelCountdown()
+        selfTestKind = kind
         selfTestTask = Task { @MainActor in await self.runSelfTest() }
     }
 
@@ -1030,8 +1032,8 @@ final class CameraModel: ObservableObject {
         let savedFourK = fourK
         setFourK(false)
         let saved = (separate: saveSeparateFiles, stabilized: stabilization, dual: dualCapture,
-                     layout: layout, backIsMain: backIsMain)
-        let steps = SelfTestStep.all
+                     layout: layout, backIsMain: backIsMain, beautyBack: beautyBack, beautyFront: beautyFront)
+        let steps = selfTestKind.steps
         var left = steps.reduce(0) { $0 + $1.seconds }
         // Phủ màn hình đo lên trước khi đổi cài đặt, để không bấm nhầm nút nào.
         selfTest = .running(name: steps[0].name, index: 1, count: steps.count, remaining: left)
@@ -1040,14 +1042,25 @@ final class CameraModel: ObservableObject {
         backIsMain = true
 
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?"
-        Log.perf.notice("TUDO bat dau, ban \(version, privacy: .public)")
+        Log.perf.notice("TUDO bat dau, ban \(version, privacy: .public), \(self.selfTestKind == .concert ? "concert" : "thuong", privacy: .public)")
         var results: [SelfTestResult] = []
+        var scene: StressScene?
+        var busy: BusyLoad?
         for (index, step) in steps.enumerated() where !Task.isCancelled {
             selfTest = .running(name: step.name, index: index + 1, count: steps.count, remaining: left)
             if saveSeparateFiles != step.separate { saveSeparateFiles = step.separate }
             if stabilization != step.stabilized { stabilization = step.stabilized }
+            if let load = step.stress {
+                beautyBack = .off
+                beautyFront = !load.beauty ? .off : saved.beautyFront.isActive ? saved.beautyFront : .standard
+                if let scene { scene.load.set(load) } else { scene = StressScene(load: load) }
+                processor.setStress(scene)
+                busy = load.busy ? BusyLoad() : nil
+            }
             // Đợi camera ổn định sau khi đổi cấu hình.
             try? await Task.sleep(nanoseconds: 2_000_000_000)
+            // Cảnh giả được vẽ sẵn ở nền, chỉ mất một lúc ở chặng đầu.
+            for _ in 0..<60 where scene?.isReady == false && !Task.isCancelled { try? await Task.sleep(nanoseconds: 250_000_000) }
             if Task.isCancelled { break }
 
             var startProblem: String?
@@ -1071,6 +1084,10 @@ final class CameraModel: ObservableObject {
             if ProcessInfo.processInfo.thermalState == .critical { break }
         }
 
+        busy?.stop()
+        processor.setStress(nil)
+        beautyBack = saved.beautyBack
+        beautyFront = saved.beautyFront
         saveSeparateFiles = saved.separate
         stabilization = saved.stabilized
         dualCapture = saved.dual

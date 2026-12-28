@@ -75,6 +75,7 @@ struct ContentView: View {
 
             if let state = model.selfTest {
                 SelfTestView(state: state,
+                             kind: model.selfTestKind,
                              onCancel: { model.cancelSelfTest() },
                              onClose: { model.closeSelfTest() })
             }
@@ -377,9 +378,9 @@ struct ContentView: View {
             ControlsPanel(model: model,
                           openBeauty: { show(.beauty) },
                           openFilters: { show(.filters) },
-                          startSelfTest: {
+                          startSelfTest: { kind in
                               show(nil)
-                              model.startSelfTest()
+                              model.startSelfTest(kind)
                           })
         case .beauty:
             BeautyPanel(model: model) { show(.controls) }
@@ -513,7 +514,7 @@ struct ControlsPanel: View {
     @ObservedObject var model: CameraModel
     let openBeauty: () -> Void
     let openFilters: () -> Void
-    let startSelfTest: () -> Void
+    let startSelfTest: (SelfTestKind) -> Void
     @State private var showExposure = false
     @State private var askSelfTest = false
 
@@ -616,10 +617,11 @@ struct ControlsPanel: View {
             }
         }
         .alert("Tự đo máy?", isPresented: $askSelfTest) {
-            Button("Bắt đầu", action: startSelfTest)
+            Button("Đo thường") { startSelfTest(.normal) }
+            Button("Đo kiểu concert") { startSelfTest(.concert) }
             Button("Huỷ", role: .cancel) {}
         } message: {
-            Text("DualCam bật 2 camera và micro, tự quay thử khoảng 4 phút để đo độ mượt và độ nóng. Video thử bị xoá ngay, không vào app Ảnh. Đo xong camera tự tắt.")
+            Text("DualCam bật 2 camera và micro, tự quay thử khoảng 4 phút để đo độ mượt và độ nóng. Video thử bị xoá ngay, không vào app Ảnh. Đo xong camera tự tắt.\n\nKiểu concert: app tự giả cảnh tối, đèn chớp, đám đông tới 25 khuôn mặt và làm máy bận, nóng lên.")
         }
         .foregroundStyle(Color.white)
         .padding(.horizontal, 14)

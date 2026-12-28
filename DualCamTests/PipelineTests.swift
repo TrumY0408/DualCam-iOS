@@ -173,8 +173,106 @@ final class PipelineTests: XCTestCase {
                                             onCancel: {}, onClose: {}), name: "dang-do", wait: 1)
         _ = try await snapshot(SelfTestView(state: .finished(results), onCancel: {}, onClose: {}), name: "ket-qua", wait: 1)
         let model = CameraModel()
-        _ = try await snapshot(ControlsPanel(model: model, openBeauty: {}, openFilters: {}, startSelfTest: {})
+        _ = try await snapshot(ControlsPanel(model: model, openBeauty: {}, openFilters: {}, startSelfTest: { _ in })
             .preferredColorScheme(.dark), name: "bang-dieu-khien", wait: 1)
+
+        // Kiểu concert: có nhận xét mượt / khựng cho từng chặng.
+        let gaps = [0.03, 0.12, 0.02, 3.2]
+        let concert = zip(SelfTestStep.concert, gaps).map { step, gap in
+            SelfTestResult(step: step, samples: [FrameSample(seconds: 2, fps: 60, milliseconds: 9, dropped: 0, thermal: 1, gap: gap)],
+                           files: "ghep 30.0s 75MB")
+        }
+        XCTAssertEqual(concert.map(\.verdict), [.smooth, .uneven, .smooth, .laggy])
+        XCTAssertTrue(concert[3].logLine.contains("concert may ban: tb=60.0"), concert[3].logLine)
+        XCTAssertTrue(concert[3].logLine.contains("dung=3200ms"), concert[3].logLine)
+        XCTAssertEqual(results[0].verdict, .uneven, "mat khung nhieu thi khong duoc khen muot")
+        _ = try await snapshot(SelfTestView(state: .running(name: "Đông người", index: 2, count: 4, remaining: 195), kind: .concert,
+                                            onCancel: {}, onClose: {}), name: "dang-do-concert", wait: 1)
+        _ = try await snapshot(SelfTestView(state: .finished(concert), kind: .concert, onCancel: {}, onClose: {}),
+                               name: "ket-qua-concert", wait: 1)
+        // Kết quả đã lưu bằng bản app cũ (chưa có hai mục mới) vẫn đọc được.
+        let old = Data(#"[{"name":"a","key":"a","averageFPS":60,"lowestFPS":59,"dropped":0,"milliseconds":9,"thermal":0,"files":""}]"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode([SelfTestResult].self, from: old)[0].verdict)
+    }
+
+    /// Đo được lúc hình đứng: giữa hai khung, và cả khi tới cuối vẫn chưa có khung mới.
+    func testStatsFindFreezes() async throws {
+        let stats = FrameStats()
+        stats.startCollecting()
+        stats.rendered(prepare: 0.001, total: 0.002, recording: true)
+        try await Task.sleep(nanoseconds: 700_000_000)
+        stats.rendered(prepare: 0.001, total: 0.002, recording: true)
+        try await Task.sleep(nanoseconds: 400_000_000)
+        stats.unsaved()
+        let first = stats.stopCollecting()
+        XCTAssertEqual(first.count, 1)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(first.first).gap, 0.69)
+        XCTAssertEqual(first.first?.dropped, 1, "khung khong ghi duoc cung la khung mat")
+        stats.startCollecting()
+        try await Task.sleep(nanoseconds: 1_100_000_000)
+        let frozen = try XCTUnwrap(stats.stopCollecting().first)
+        XCTAssertGreaterThanOrEqual(frozen.gap, 1.09, "dung han thi phai thay")
+        XCTAssertEqual(frozen.fps, 0)
+    }
+
+    /// Đám đông giả: số người đổi liên tục trong khoảng đã chọn, ai cũng nằm trong khung, có lúc quay mặt.
+    func testConcertCrowd() {
+        let load = SelfTestStep.concert[1].stress!
+        var counts = Set<Int>(), turned = 0, mains = Set<Int>()
+        let tracker = FaceTracker()
+        for tick in 0..<400 {
+            let front = StressScene.crowd(at: Double(tick) * 0.05, count: load.front, close: true)
+            let back = StressScene.crowd(at: Double(tick) * 0.05, count: load.back, close: false)
+            XCTAssertTrue(load.front.contains(front.count) && load.back.contains(back.count), "\(front.count) \(back.count)")
+            for face in front + back {
+                XCTAssertTrue(CGRect(x: -0.001, y: -0.001, width: 1.002, height: 1.002).contains(face.boundingBox), "\(face.boundingBox)")
+            }
+            counts.insert(front.count)
+            if front[0].rightEye == nil { turned += 1 }
+            var found = front
+            if let main = tracker.mainIndex(in: front.map(\.boundingBox)) {
+                found[main].isMain = true
+                mains.insert(main)
+            }
+            XCTAssertLessThanOrEqual(tracker.update(with: found).filter(\.isMain).count, 1)
+        }
+        XCTAssertEqual(counts, Set(load.front), "phai co luc vang luc dong")
+        XCTAssertTrue((50...200).contains(turned), "\(turned)")
+        XCTAssertGreaterThan(mains.count, 1, "co luc nguoi khac ghe vao to hon")
+        XCTAssertTrue(StressScene.crowd(at: 3, count: 0...0, close: false).isEmpty)
+    }
+
+    /// Cảnh concert thay hẳn hình camera, đúng cỡ, và quay ra video được.
+    func testRecordsConcertScene() async throws {
+        let scene = StressScene(load: StressLoad(front: 1...3, back: 0...0, beauty: false, busy: true))
+        let small = try makeCameraBuffer(top: .red, bottom: .blue)
+        for side in [CameraSide.back, .front] { XCTAssertTrue(scene.frame(like: small, side: side) === small, "chua ve xong thi dung hinh camera") }
+        let started = Date()
+        while !scene.isReady, Date().timeIntervalSince(started) < 60 { try await Task.sleep(nanoseconds: 100_000_000) }
+        XCTAssertTrue(scene.isReady)
+        print("ve canh concert mat \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        let a = scene.frame(like: small, side: .back), b = scene.frame(like: small, side: .back)
+        XCTAssertFalse(a === small || a === b, "hai khung lien nhau phai khac nhau")
+        XCTAssertEqual([CVPixelBufferGetWidth(a), CVPixelBufferGetHeight(a)], [1080, 1920])
+        XCTAssertEqual(CVPixelBufferGetPixelFormatType(a), MovieRecorder.cameraPixelFormat)
+        try attach(a, name: "canh-concert")
+
+        var settings = RenderSettings()
+        settings.beautyFront = .off
+        let busy = BusyLoad(threads: [.utility])
+        defer { busy.stop() }
+        let files = try await record(frames: 20, separate: false, settings: settings, stress: scene)
+        let url = try XCTUnwrap(files.main, "khong co video: \(files.problem ?? "?")")
+        try await checkVideo(url, minimumDuration: 0.4)
+        let image = try await frame(of: url)
+        let rgb = pixel(image, at: CGPoint(x: 200, y: 100))
+        XCTAssertFalse(rgb[0] > 200 && rgb[1] < 60 && rgb[2] < 60, "van con hinh camera that: \(rgb)")
+    }
+
+    private func attach(_ buffer: CVPixelBuffer, name: String) throws {
+        let image = CIImage(cvPixelBuffer: buffer)
+        let picture = try XCTUnwrap(FrameProcessor.makeContext().createCGImage(image, from: image.extent))
+        try XCTUnwrap(UIImage(cgImage: picture).pngData()).write(to: URL(fileURLWithPath: "/tmp/dualcam-\(name).png"))
     }
 
     /// Vòng zoom: chia vạch, kéo, dính mốc và cách ghi số.
@@ -924,9 +1022,10 @@ final class PipelineTests: XCTestCase {
 
     private func record(frames: Int, separate: Bool, pauseBetween: Range<Int>? = nil,
                         settings: RenderSettings = RenderSettings(), backScale: Int = 1,
-                        fourK: Bool = false) async throws -> RecordedFiles {
+                        fourK: Bool = false, stress: StressScene? = nil) async throws -> RecordedFiles {
         let processor = makeProcessor()
         processor.settings.set(settings)
+        processor.setStress(stress)
         let back = try makeCameraBuffer(top: .red, bottom: .blue, scale: backScale)
         let front = try makeCameraBuffer(top: .green, bottom: .green)
         let audio: [String: Any] = [

@@ -97,7 +97,7 @@ Bố cục giống app Camera của iPhone:
 - **Thanh trên, bên phải**: ⚡ đèn (ở chế độ ẢNH là đèn flash: tự động → bật → tắt) · **nút 9 chấm** mở bảng điều khiển chứa mọi công cụ:
   - LÀM ĐẸP (mịn da, sáng da, thon mặt, to mắt, trắng răng — riêng từng camera) · BỘ LỌC · HẸN GIỜ (tắt → 3s → 10s) · **QUAY KÉP** · **4K 60** · Ô NHỎ/CHIA ĐÔI
   - ĐÈN · PHƠI SÁNG · CHỐNG RUNG · 60 FPS · KHUÔN MẶT · LƯỚI · GƯƠNG · NÉT THEO MẶT · LƯU RIÊNG · CƯỜI ĐỂ CHỤP · GIƠ TAY
-  - **Tự đo máy** (cuối bảng): tự quay thử ~4 phút để đo số hình/giây và độ nóng, video thử bị xoá ngay, đo xong camera tự tắt
+  - **Tự đo máy** (cuối bảng): tự quay thử ~4 phút để đo số hình/giây, lúc đứng hình lâu nhất và độ nóng, video thử bị xoá ngay, đo xong camera tự tắt. **Đo kiểu concert** thay hình camera bằng cảnh giả: tối, đèn chớp, tới 25 khuôn mặt, máy bận
   - Trong LÀM ĐẸP và BỘ LỌC, chạm `‹` để quay lại bảng. Chạm nút 9 chấm hoặc khung hình để đóng.
 - **Chạm vào khung hình** để lấy nét và đo sáng chỗ đó (ô vuông vàng).
 - **Hàng zoom** `0,5 · 1 · 2 · 5` phía trên nút quay (máy không có góc siêu rộng/tele: `1 · 2 · 3 · 5`): chạm để nhảy tới mốc; **giữ nhẹ một con số** để vòng xoay hiện ra rồi vuốt trái/phải để chỉnh chính xác (kéo ngang luôn cũng được); một lần vuốt 70% bề ngang màn hình là đi hết từ 0,5x tới 15x, nhấc tay ở đâu đứng ở đó rồi vòng tự đóng. Chụm/mở hai ngón cũng zoom được.

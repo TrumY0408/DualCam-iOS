@@ -133,10 +133,11 @@ final class MovieRecorder {
     // MARK: - Ghi
 
     /// Ghi một khung đã dựng sẵn, đúng kiểu điểm ảnh đã chọn lúc mở file. Khung khác cỡ (còn sót từ lúc chưa bấm quay
-    /// 4K) thì bỏ qua.
-    func appendPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime) {
+    /// 4K) thì bỏ qua. Trả về false khi khung cần ghi mà bộ ghi không kịp nhận.
+    @discardableResult
+    func appendPixelBuffer(_ pixelBuffer: CVPixelBuffer, at time: CMTime) -> Bool {
         guard !finishing, !isPaused, writer.status == .writing,
-              CVPixelBufferGetWidth(pixelBuffer) == width, CVPixelBufferGetHeight(pixelBuffer) == height else { return }
+              CVPixelBufferGetWidth(pixelBuffer) == width, CVPixelBufferGetHeight(pixelBuffer) == height else { return true }
 
         if resumePending {
             // Khung đầu tiên sau khi tiếp tục: cộng dồn khoảng đã dừng vào độ lệch.
@@ -156,12 +157,13 @@ final class MovieRecorder {
         }
         lastVideoTime = time
 
-        guard videoInput.isReadyForMoreMediaData else { return }
-        if adaptor.append(pixelBuffer, withPresentationTime: adjusted) {
-            frameCount += 1
-        } else {
+        guard videoInput.isReadyForMoreMediaData else { return false }
+        guard adaptor.append(pixelBuffer, withPresentationTime: adjusted) else {
             Log.save.error("ghi khung hong: \(String(describing: self.writer.error), privacy: .public)")
+            return false
         }
+        frameCount += 1
+        return true
     }
 
     func appendAudio(_ sampleBuffer: CMSampleBuffer) {

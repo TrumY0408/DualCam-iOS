@@ -42,6 +42,8 @@ final class FrameProcessor {
     var singleCameraMode = false
 
     let stats = FrameStats()
+    /// Khác nil khi đang tự đo kiểu concert.
+    private let stress = Locked<StressScene?>(nil)
 
     private let ciContext: CIContext
     private let preview: PreviewRenderer
@@ -102,8 +104,17 @@ final class FrameProcessor {
 
     // MARK: - Đầu vào từ camera
 
+    /// Thay hình và khuôn mặt của hai camera bằng cảnh giả (bài tự đo kiểu concert); nil = trở lại hình thật.
+    func setStress(_ scene: StressScene?) {
+        stress.set(scene)
+        for (side, detector) in [(CameraSide.back, backFaces), (CameraSide.front, frontFaces)] {
+            detector.simulated.set(scene.map { scene in { scene.faces(side) } })
+        }
+    }
+
     func handleVideo(_ sampleBuffer: CMSampleBuffer, side: CameraSide) {
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        guard let camera = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let pixelBuffer = stress.get()?.frame(like: camera, side: side) ?? camera
         let s = settings.get()
         let time = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
         let visible = Self.isVisible(side, s)
@@ -263,7 +274,7 @@ final class FrameProcessor {
             // Giữ khung camera tới khi GPU đọc xong, tránh bị camera ghi đè giữa chừng.
             withExtendedLifetime((backBuffer, frontBuffer)) {}
             self.freeSlot()
-            if let picture { self.recorder?.appendPixelBuffer(picture, at: time) }
+            if let picture, self.recorder?.appendPixelBuffer(picture, at: time) == false { self.stats.unsaved() }
             guard finished, let picture else {
                 photo?(nil)
                 return
