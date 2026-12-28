@@ -1,12 +1,13 @@
 import AVFoundation
 import AVKit
 import Photos
+import PhotosUI
 import SwiftUI
 import UIKit
 
 /// Xem lại ảnh / video vừa chụp ngay trong app. Mở ra là các ô nhỏ, mới nhất trước; chạm một ô để xem to,
-/// vuốt qua lại, phát video, cắt video, làm đẹp video, chia sẻ, xoá. Giữ một ô để tích chọn nhiều mục rồi chia sẻ hoặc xoá
-/// cùng lúc.
+/// vuốt qua lại, phát video, cắt video, làm đẹp, chia sẻ, xoá. Giữ một ô để tích chọn nhiều mục rồi chia sẻ hoặc xoá
+/// cùng lúc. Nút Thêm lấy ảnh, video có sẵn trong Thư viện vào để làm đẹp, cắt.
 struct GalleryView: View {
     @ObservedObject var store: CaptureStore
     var onClose: () -> Void
@@ -18,6 +19,10 @@ struct GalleryView: View {
     @State private var askDelete = false
     @State private var trimTarget: CaptureItem?
     @State private var beautyTarget: CaptureItem?
+    @StateObject private var library = LibraryImport()
+    @State private var choosing = false
+    /// Các mục vừa chọn trong Thư viện.
+    @State private var chosen: [PhotosPickerItem] = []
     /// Các mục có Live Photo đang mở bảng chia sẻ.
     @State private var sharing: ShareBatch?
     @State private var message: String?
@@ -44,7 +49,8 @@ struct GalleryView: View {
                 if picked == nil { gridHeader } else { pickHeader }
                 if store.items.isEmpty {
                     Spacer()
-                    Text("Chưa có ảnh hoặc video nào")
+                    Text("Chưa có ảnh hoặc video nào.\nBấm Thêm để lấy từ Thư viện.")
+                        .multilineTextAlignment(.center)
                         .foregroundStyle(Color.white.opacity(0.7))
                     Spacer()
                 } else {
@@ -58,6 +64,11 @@ struct GalleryView: View {
             if selection != nil {
                 viewer
                     .transition(.opacity)
+            }
+
+            if let step = library.current {
+                Color.black.opacity(0.4).ignoresSafeArea()
+                LibraryImportCard(step: step) { library.stop() }
             }
 
             if let message {
@@ -107,13 +118,21 @@ struct GalleryView: View {
         .sheet(item: $sharing) { ShareSheet(items: $0.items).presentationDetents([.medium, .large]) }
         .sheet(item: $trimTarget) { item in
             TrimView(url: store.url(for: item)) { trimmedURL, start in
-                keep(trimmedURL, label: "Đã cắt", areas: BeautyArea.trimmed(item.beautyAreas ?? [], from: start), name: "đoạn cắt")
+                keep(trimmedURL, kind: .video, label: "Đã cắt", areas: BeautyArea.trimmed(item.beautyAreas ?? [], from: start), name: "đoạn cắt")
             }
         }
         .sheet(item: $beautyTarget) { item in
-            BeautifyView(url: store.url(for: item), areas: item.beautyAreas ?? []) { editedURL in
-                keep(editedURL, label: "Đã làm đẹp", areas: item.beautyAreas ?? [], name: "video đã làm đẹp")
+            BeautifyView(url: store.url(for: item), kind: item.kind, areas: item.beautyAreas ?? [], note: beautyNote(item)) { editedURL in
+                keep(editedURL, kind: item.kind, label: "Đã làm đẹp", areas: item.beautyAreas ?? [],
+                     name: item.kind == .photo ? "ảnh đã làm đẹp" : "video đã làm đẹp")
             }
+        }
+        .photosPicker(isPresented: $choosing, selection: $chosen, maxSelectionCount: LibraryImport.limit, selectionBehavior: .ordered,
+                      matching: .any(of: [.images, .videos]), preferredItemEncoding: .current)
+        .onChange(of: chosen) { _, picks in
+            guard !picks.isEmpty else { return }
+            chosen = []
+            bring(picks)
         }
     }
 
@@ -122,14 +141,34 @@ struct GalleryView: View {
     private var gridHeader: some View {
         HStack {
             RoundButton(icon: "xmark", label: "Đóng", action: onClose)
-            Spacer()
-            Text("Ảnh và video")
-                .font(.headline)
-            Spacer()
-            Text("\(store.items.count) mục")
-                .font(.footnote.weight(.semibold))
-                .monospacedDigit()
-                .frame(minWidth: 44, alignment: .trailing)
+                .frame(width: 100, alignment: .leading)
+            Spacer(minLength: 0)
+            VStack(spacing: 1) {
+                Text("Ảnh và video")
+                    .font(.headline)
+                Text("\(store.items.count) mục")
+                    .font(.footnote.weight(.semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Color.white.opacity(0.7))
+            }
+            Spacer(minLength: 0)
+            Button {
+                choosing = true
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "photo.badge.plus")
+                    Text("Thêm")
+                }
+                .font(.system(size: 15, weight: .semibold))
+                .fixedSize()
+                .padding(.horizontal, 12)
+                .frame(height: 44)
+                .background(Capsule().fill(Color.white.opacity(0.16)))
+            }
+            .buttonStyle(.plain)
+            .disabled(library.current != nil)
+            .accessibilityLabel("Thêm từ Thư viện")
+            .frame(width: 100, alignment: .trailing)
         }
         .foregroundStyle(Color.white)
         .padding(.horizontal, 16)
@@ -265,11 +304,11 @@ struct GalleryView: View {
                     } label: {
                         ToolLabel(icon: "scissors", title: "Cắt")
                     }
-                    Button {
-                        beautyTarget = item
-                    } label: {
-                        ToolLabel(icon: "sparkles", title: "Làm đẹp")
-                    }
+                }
+                Button {
+                    beautyTarget = item
+                } label: {
+                    ToolLabel(icon: "sparkles", title: "Làm đẹp")
                 }
                 Button {
                     if let url = URL(string: "photos-redirect://") {
@@ -341,17 +380,38 @@ struct GalleryView: View {
         }
     }
 
-    /// Giữ một video vừa làm ra từ video khác, rồi chép vào Thư viện. `name`: gọi nó là gì trong lời báo.
-    private func keep(_ url: URL, label: String, areas: [BeautyArea], name: String) {
+    /// Lấy các mục vừa chọn trong Thư viện vào app. Chọn một mục thì mở to luôn.
+    private func bring(_ picks: [PhotosPickerItem]) {
+        Task { @MainActor in
+            let result = await library.fetch(picks, into: store)
+            if result.failed > 0 {
+                show("Không lấy được \(result.failed) mục. Nếu ảnh nằm trên iCloud, hãy kiểm tra mạng rồi thử lại")
+            } else if result.added.count > 1 {
+                show("Đã thêm \(result.added.count) mục. Chạm một mục rồi bấm Làm đẹp")
+            }
+            if picks.count == 1, let item = result.added.first, selection == nil, picked == nil { open(item) }
+        }
+    }
+
+    /// Điều cần biết trước khi làm đẹp một ảnh đặc biệt.
+    private func beautyNote(_ item: CaptureItem) -> String? {
+        if item.isProxy == true {
+            return "Bản trong DualCam của ảnh này là bản tạm. Muốn đủ nét nhất, bấm Thêm để lấy lại ảnh từ Thư viện rồi làm đẹp."
+        }
+        return item.movieName == nil ? nil : "Ảnh mới là ảnh thường, không còn chuyển động. Live Photo gốc vẫn giữ nguyên."
+    }
+
+    /// Giữ một ảnh, video vừa làm ra từ mục khác, rồi chép vào Thư viện. `name`: gọi nó là gì trong lời báo.
+    private func keep(_ url: URL, kind: CaptureItem.Kind, label: String, areas: [BeautyArea], name: String) {
         Task { @MainActor in
             let background = BackgroundTime("edited")
             defer { background.end() }
-            guard let item = store.addVideo(movingFrom: url, assetID: nil, label: label, areas: areas) else {
+            guard let item = store.add(movingFrom: url, kind: kind, assetID: nil, label: label, areas: areas) else {
                 show("Không lưu được \(name)")
                 return
             }
             selection = item.id
-            switch await PhotoLibrary.save(store.url(for: item), kind: .video) {
+            switch await PhotoLibrary.save(store.url(for: item), kind: kind) {
             case .saved(let id):
                 store.markSaved(item.id, assetID: id)
                 show("Đã lưu \(name) vào Thư viện")

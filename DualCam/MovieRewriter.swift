@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import VideoToolbox
 
 /// Dựng lại từng khung hình của một phim đã quay rồi ghi thành file mới, tiếng chép nguyên. Dùng cho phim của Live Photo
 /// và cho việc làm đẹp video sau khi quay.
@@ -28,6 +29,9 @@ final class MovieRewriter {
         fileprivate let bitRate: Int
         fileprivate let frameRate: Int
         fileprivate let colors: Colors
+        fileprivate var pixelFormat: OSType {
+            colors.isDeep ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : MovieRecorder.cameraPixelFormat
+        }
     }
 
     /// Hệ màu của phim: giữ như phim gốc, vì lúc dựng không đổi không gian màu.
@@ -35,6 +39,8 @@ final class MovieRewriter {
         var primaries = AVVideoColorPrimaries_ITU_R_709_2
         var transfer = AVVideoTransferFunction_ITU_R_709_2
         var matrix = AVVideoYCbCrMatrix_ITU_R_709_2
+        /// Phim HDR (app Camera của iPhone quay sẵn kiểu này): phải giữ đủ 10 bit, 8 bit thì trời và da bị vằn.
+        var isDeep = false
 
         init(_ format: CMFormatDescription?) {
             func value(_ key: CFString) -> String? {
@@ -46,8 +52,11 @@ final class MovieRewriter {
             case AVVideoColorPrimaries_ITU_R_2020:
                 primaries = AVVideoColorPrimaries_ITU_R_2020
                 matrix = AVVideoYCbCrMatrix_ITU_R_2020
-                let hlg = AVVideoTransferFunction_ITU_R_2100_HLG
-                if value(kCMFormatDescriptionExtension_TransferFunction) == hlg { transfer = hlg }
+                if let bright = value(kCMFormatDescriptionExtension_TransferFunction),
+                   [AVVideoTransferFunction_ITU_R_2100_HLG, AVVideoTransferFunction_SMPTE_ST_2084_PQ].contains(bright) {
+                    transfer = bright
+                    isDeep = true
+                }
             default:
                 break
             }
@@ -75,7 +84,11 @@ final class MovieRewriter {
         let (size, transform, rate, formats) = try await video.load(.naturalSize, .preferredTransform, .estimatedDataRate,
                                                                     .formatDescriptions)
         let frameRate = try await video.load(.nominalFrameRate)
-        let audio = try await asset.loadTracks(withMediaType: .audio).first
+        // Video iPhone 16 có hai rãnh tiếng (thường và không gian), chỉ một rãnh đang bật.
+        var audio: AVAssetTrack?
+        for track in try await asset.loadTracks(withMediaType: .audio) where audio == nil {
+            if try await track.load(.isEnabled) { audio = track }
+        }
         let audioFormat = try await audio?.load(.formatDescriptions).first
         let duration = try await asset.load(.duration)
         let own = Int((atan2(transform.b, transform.a) * 180 / .pi).rounded())
@@ -99,7 +112,8 @@ final class MovieRewriter {
                progress: @escaping (Double) -> Void = { _ in }, paint: @escaping (CIImage, Double) -> CIImage) throws {
         var opened: Sink?
         var problem: Error = Failure(reason: "khong co bo nen")
-        for codec in MovieRecorder.codecs where opened == nil {
+        // H.264 không giữ được HDR.
+        for codec in MovieRecorder.codecs where opened == nil && (codec == .hevc || !source.colors.isDeep) {
             do { opened = try Self.makeSink(source, url: url, codec: codec, live: live) } catch { problem = error }
         }
         guard let sink = opened else { throw problem }
@@ -114,7 +128,7 @@ final class MovieRewriter {
 
         let reader = try AVAssetReader(asset: source.asset)
         let frames = AVAssetReaderTrackOutput(track: source.video, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: MovieRecorder.cameraPixelFormat,
+            kCVPixelBufferPixelFormatTypeKey as String: source.pixelFormat,
             kCVPixelBufferMetalCompatibilityKey as String: true
         ])
         frames.alwaysCopiesSampleData = false
@@ -210,6 +224,11 @@ final class MovieRewriter {
         if let live { writer.metadata = [LivePhotoPair.contentItem(live.identifier)] }
 
         let width = Int(source.size.width), height = Int(source.size.height)
+        var quality: [String: Any] = [
+            AVVideoAverageBitRateKey: source.bitRate,
+            AVVideoExpectedSourceFrameRateKey: source.frameRate
+        ]
+        if source.colors.isDeep { quality[AVVideoProfileLevelKey] = kVTProfileLevel_HEVC_Main10_AutoLevel as String }
         let settings: [String: Any] = [
             AVVideoCodecKey: codec,
             AVVideoWidthKey: width,
@@ -219,15 +238,12 @@ final class MovieRewriter {
                 AVVideoTransferFunctionKey: source.colors.transfer,
                 AVVideoYCbCrMatrixKey: source.colors.matrix
             ],
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: source.bitRate,
-                AVVideoExpectedSourceFrameRateKey: source.frameRate
-            ]
+            AVVideoCompressionPropertiesKey: quality
         ]
         guard writer.canApply(outputSettings: settings, forMediaType: .video) else { throw Failure(reason: "khong nen duoc \(codec.rawValue)") }
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: settings)
         let pixels = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: video, sourcePixelBufferAttributes: [
-            kCVPixelBufferPixelFormatTypeKey as String: MovieRecorder.cameraPixelFormat,
+            kCVPixelBufferPixelFormatTypeKey as String: source.pixelFormat,
             kCVPixelBufferWidthKey as String: width,
             kCVPixelBufferHeightKey as String: height,
             kCVPixelBufferMetalCompatibilityKey as String: true,

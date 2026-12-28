@@ -1182,7 +1182,7 @@ final class PipelineTests: XCTestCase {
             _ = try await VideoBeautifier { _ in nil }.render(url, areas: files.areas, params: .standard)
             XCTFail("khong co mat thi phai bao")
         } catch {
-            XCTAssertEqual(error as? VideoBeautifier.Problem, .noFace)
+            XCTAssertEqual(error as? BeautyProblem, .noFace)
         }
         let task = Task {
             try await VideoBeautifier { _ in

@@ -647,12 +647,8 @@ final class CameraModel: ObservableObject {
 
     // MARK: - Xem lại trong app
 
-    /// Nút ảnh nhỏ góc dưới: mở màn hình xem lại (chưa có gì thì mở app Ảnh).
+    /// Nút ảnh nhỏ góc dưới: mở màn hình xem lại. Chưa chụp gì vẫn mở, để lấy ảnh, video từ Thư viện vào làm đẹp.
     func openGallery() {
-        guard !store.items.isEmpty else {
-            openPhotosApp()
-            return
-        }
         cancelCountdown()
         showGallery = true
         // Tắt camera khi đang xem lại cho máy mát và để video phát tiếng.
@@ -671,12 +667,6 @@ final class CameraModel: ObservableObject {
         }
         Task { @MainActor in
             self.thumbnail = await self.store.latestThumbnail()
-        }
-    }
-
-    func openPhotosApp() {
-        if let url = URL(string: "photos-redirect://") {
-            UIApplication.shared.open(url)
         }
     }
 

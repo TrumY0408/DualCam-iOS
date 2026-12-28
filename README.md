@@ -16,7 +16,8 @@ App iOS viết bằng Swift/SwiftUI cho iPhone 16 Pro Max (chạy được trên
 | **Thon mặt, to mắt, trắng răng** | Bóp nhẹ vùng hàm/má, phóng nhẹ quanh mắt, làm trắng phần sáng trong miệng khi miệng mở. Mỗi camera nhớ một mức riêng; bảng LÀM ĐẸP chỉnh camera đang được làm đẹp |
 | **Ống kính thật** | Quay kép: từ **1×** trở lên dùng thẳng ống kính chính (nét và mát nhất); dưới 1× thì mở camera có ống góc siêu rộng, từ 5× thì mở cặp ống chính + tele nếu máy cho chạy cùng cam trước, không thì zoom số (đổi ống làm hình khựng khoảng nửa giây; đang quay thì giữ nguyên ống). Zoom tối đa 25× khi chụp, 15× khi quay |
 | **Lấy nét theo khuôn mặt** | Cả hai camera tự lấy nét và chỉnh sáng vào khuôn mặt lớn nhất (khỏi tối mặt khi ngược sáng). Chạm tay để lấy nét chỗ khác thì ưu tiên chỗ chạm 4 giây. Bật/tắt: **NÉT THEO MẶT** |
-| **Xem lại trong app** | Chạm ảnh nhỏ góc dưới: ảnh/video xếp dạng ô 3 cột, chạm một ô để mở lớn rồi vuốt qua lại, phát video, **cắt** đầu/đuôi (lưu thành video mới, không giảm chất lượng), **làm đẹp** video, chia sẻ, xoá (khỏi DualCam hoặc cả Thư viện Ảnh). **Giữ một ô** để tích chọn nhiều mục rồi chia sẻ hoặc xoá cùng lúc |
+| **Xem lại trong app** | Chạm ảnh nhỏ góc dưới: ảnh/video xếp dạng ô 3 cột, chạm một ô để mở lớn rồi vuốt qua lại, phát video, **cắt** đầu/đuôi (lưu thành video mới, không giảm chất lượng), **làm đẹp** ảnh và video, chia sẻ, xoá (khỏi DualCam hoặc cả Thư viện Ảnh). **Giữ một ô** để tích chọn nhiều mục rồi chia sẻ hoặc xoá cùng lúc |
+| **Lấy từ Thư viện** | Trong màn xem lại bấm **Thêm**, chọn tới 10 ảnh hoặc video có sẵn trong iPhone (kể cả trên iCloud) để làm đẹp hoặc cắt. Dùng khung chọn của iOS nên app không cần quyền xem Thư viện; bản gốc không bị sửa, không bị xoá. Ảnh làm đẹp ra đủ điểm ảnh, giữ giờ chụp, nơi chụp và phần sáng HDR; video HDR giữ đủ 10 bit |
 | **Nhận diện khuôn mặt siêu nhạy** | Vision revision 3 (bắt được mặt nhỏ, nghiêng, xoay) chạy liên tục trên **cả 2 camera** (khoảng 15 lần/giây; 30 lần/giây ở khung lớn khi đang làm đẹp ảnh), ngưỡng tin cậy thấp, bám theo từng khuôn mặt và làm mượt (di chuyển nhanh thì bám ngay, đứng yên thì không rung), giữ khung thêm vài frame khi mất dấu để không nhấp nháy |
 | Bộ lọc màu | Gốc, Tươi, Ấm, Lạnh, Đen trắng, Hoài cổ |
 | Xem trước = kết quả | Màn hình hiển thị đúng khung sẽ lưu (khung vàng quanh mặt chỉ hiện trên màn hình, không ghi vào ảnh/video) |
@@ -46,7 +47,9 @@ DualCam/
   MovieRecorder.swift       ghi video + âm thanh
   MovieRewriter.swift       dựng lại từng khung của phim đã quay, tiếng chép nguyên
   VideoBeauty.swift         làm đẹp video sau khi quay
-  BeautifyView.swift        màn "Làm đẹp video"
+  PhotoBeauty.swift         làm đẹp ảnh có sẵn, đủ điểm ảnh
+  LibraryImport.swift       lấy ảnh, video từ Thư viện vào app
+  BeautifyView.swift        màn "Làm đẹp ảnh" / "Làm đẹp video"
   PhotoLibrary.swift        lưu vào app Ảnh
   PreviewView.swift         hiển thị khung đã ghép (AVSampleBufferDisplayLayer) + khung khuôn mặt
   CameraButton.swift        các mục chỉnh trên nút Camera Control

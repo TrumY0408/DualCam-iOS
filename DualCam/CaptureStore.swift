@@ -4,7 +4,7 @@ import Foundation
 import ImageIO
 import UIKit
 
-/// Một ảnh / video DualCam đã chụp, có bản sao trong app để xem lại, cắt, chia sẻ, xoá.
+/// Một ảnh / video DualCam đã chụp, hoặc lấy từ Thư viện vào; có bản sao trong app để xem lại, cắt, làm đẹp, chia sẻ, xoá.
 struct CaptureItem: Codable, Identifiable, Equatable {
     enum Kind: String, Codable {
         case photo
@@ -14,10 +14,11 @@ struct CaptureItem: Codable, Identifiable, Equatable {
     let id: UUID
     let kind: Kind
     let fileName: String
-    /// Mã trong Thư viện Ảnh (nil nếu chưa lưu được vào Thư viện).
+    /// Mã trong Thư viện Ảnh (nil nếu chưa lưu được vào Thư viện). "" = có trong Thư viện mà không rõ mã, như mục lấy
+    /// từ Thư viện vào: xoá trong DualCam không bao giờ xoá bản gốc của người dùng.
     var assetID: String?
     let date: Date
-    /// Ghi chú ngắn: "Đã cắt", "Đã làm đẹp"; "Camera sau", "Camera trước" ở video lưu riêng bằng bản app cũ.
+    /// Ghi chú ngắn: "Đã cắt", "Đã làm đẹp", "Từ Thư viện"; "Camera sau", "Camera trước" ở video lưu riêng bằng bản app cũ.
     var label: String?
     /// Ảnh camera sau còn chờ iOS xử lý nốt: phải đưa vào Thư viện đúng loại "bản tạm" thì mới thành ảnh 24 MP.
     var isProxy: Bool?
@@ -146,15 +147,22 @@ final class CaptureStore: ObservableObject {
     /// Chuyển file video tạm vào thư mục của app.
     @discardableResult
     func addVideo(movingFrom source: URL, assetID: String?, label: String?, areas: [BeautyArea] = []) -> CaptureItem? {
+        add(movingFrom: source, kind: .video, assetID: assetID, label: label, areas: areas)
+    }
+
+    /// Chuyển một file ảnh hoặc video tạm vào thư mục của app, giữ nguyên đuôi file.
+    @discardableResult
+    func add(movingFrom source: URL, kind: CaptureItem.Kind, assetID: String?, label: String?, areas: [BeautyArea] = []) -> CaptureItem? {
         let id = UUID()
-        let name = id.uuidString + ".mov"
+        let ending = source.pathExtension.isEmpty ? (kind == .video ? "mov" : "heic") : source.pathExtension.lowercased()
+        let name = id.uuidString + "." + ending
         do {
             try FileManager.default.moveItem(at: source, to: folder.appendingPathComponent(name))
         } catch {
-            Log.save.error("khong giu duoc ban sao video: \(error.localizedDescription, privacy: .public)")
+            Log.save.error("khong giu duoc ban sao \(kind.rawValue, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return nil
         }
-        var item = CaptureItem(id: id, kind: .video, fileName: name, assetID: assetID, date: Date(), label: label)
+        var item = CaptureItem(id: id, kind: kind, fileName: name, assetID: assetID, date: Date(), label: label)
         if areas.contains(where: { $0.rect != BeautyArea.full }) { item.beautyAreas = areas }
         insert(item)
         return item

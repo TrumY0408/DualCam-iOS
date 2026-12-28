@@ -194,6 +194,12 @@ final class BeautyFilter {
         return result.cropped(to: extent)
     }
 
+    /// Chỉ nắn hình như `retouch` đã nắn, cho lớp đi kèm của ảnh (phần sáng HDR).
+    func reshaped(_ image: CIImage, face: DetectedFace, params: BeautyParams) -> CIImage {
+        Self.reshape(image.clampedToExtent(), shape: FaceShape(face: face, extent: image.extent),
+                     slimming: params.slimming * 0.6, eyes: params.eyes * 0.55).cropped(to: image.extent)
+    }
+
     // MARK: - Trắng răng
 
     private static func whitenTeeth(_ image: CIImage, shape: FaceShape, amount: Double, region: CGRect) -> CIImage {

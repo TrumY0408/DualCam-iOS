@@ -8,12 +8,15 @@ on:
       only:
         description: "Chỉ chạy một bài, ví dụ DualCamTests/PipelineTests/testZoomScale (bỏ trống = chạy hết)"
         default: ""
+      part:
+        description: "Chia PipelineTests để chạy song song, ví dụ 1/3 = phần một trong ba (bỏ trống = theo ô trên)"
+        default: ""
       repeat:
         description: "Chạy lặp lại bao nhiêu lần, để soi bài lúc đạt lúc trượt (bỏ trống = một lần)"
         default: ""
 
 concurrency:
-  group: kiem-thu-${{ github.ref }}-${{ inputs.only }}
+  group: kiem-thu-${{ github.ref }}-${{ inputs.only }}-${{ inputs.part }}
   cancel-in-progress: true
 
 jobs:
@@ -71,13 +74,23 @@ jobs:
       - name: Chạy kiểm thử
         env:
           ONLY: ${{ inputs.only }}
+          PART: ${{ inputs.part }}
           REPEAT: ${{ inputs.repeat }}
         run: |
           set -o pipefail
+          CHON=()
+          if [ -n "$PART" ]; then
+            while read -r TEN; do CHON+=("-only-testing:DualCamTests/PipelineTests/$TEN"); done < <(
+              grep -oE 'func test[A-Za-z0-9]+' DualCamTests/PipelineTests.swift | awk -v i="${PART%/*}" -v n="${PART#*/}" '(NR - 1) % n == i - 1 { print $2 }')
+            echo "Phần $PART: ${#CHON[@]} bài"
+            [ "${#CHON[@]}" -gt 0 ]
+          elif [ -n "$ONLY" ]; then
+            CHON=("-only-testing:$ONLY")
+          fi
           xcodebuild test-without-building \
             -project DualCam.xcodeproj -scheme DualCam \
             -destination "id=$UDID" -derivedDataPath build \
-            -resultBundlePath ket-qua.xcresult ${ONLY:+"-only-testing:$ONLY"} ${REPEAT:+-test-iterations "$REPEAT"}
+            -resultBundlePath ket-qua.xcresult "${CHON[@]}" ${REPEAT:+-test-iterations "$REPEAT"}
 
       - name: Gom ảnh chụp giao diện
         if: always()

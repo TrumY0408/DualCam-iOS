@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import ImageIO
 import UIKit
 import Vision
 
@@ -15,6 +16,7 @@ final class BeautyPainter {
     private let filter: ColorFilter
     private let areas: [BeautyArea]
     private let interval: Double
+    private let detail: CGFloat
     private let natural: Bool
     private let find: ((CGImage) -> DetectedFace?)?
     private let beauty = BeautyFilter()
@@ -33,10 +35,12 @@ final class BeautyPainter {
 
     /// `natural`: kiểu nhẹ tay cho video làm đẹp sau khi quay; false = cùng kiểu với ảnh (phim của Live Photo).
     /// `areas`: khuôn mặt nằm ở vùng nào trên hình (rỗng = cả hình). `interval`: bao nhiêu giây phim thì tìm mặt một lần.
+    /// `detail`: tìm mặt trên hình thu nhỏ, cạnh dài bấy nhiêu điểm ảnh.
     /// `find`: thay cho Vision trong bài kiểm thử, vì máy giả lập không nhận ra mặt.
     init(context: CIContext, params: BeautyParams, filter: ColorFilter = .original, natural: Bool = true,
-         areas: [BeautyArea] = [], interval: Double, find: ((CGImage) -> DetectedFace?)? = nil) {
+         areas: [BeautyArea] = [], interval: Double, detail: CGFloat = 1280, find: ((CGImage) -> DetectedFace?)? = nil) {
         self.natural = natural
+        self.detail = detail
         self.context = context
         self.params = params
         self.filter = filter
@@ -93,7 +97,7 @@ final class BeautyPainter {
     private func search(_ part: CIImage) -> DetectedFace? {
         let e = part.extent
         let moved = part.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
-        let scale = min(1, 1280 / max(e.width, e.height))
+        let scale = min(1, detail / max(e.width, e.height))
         let small = scale < 1 ? FrameProcessor.shrink(moved, by: scale, best: false) : moved
         guard let picture = context.createCGImage(small, from: small.extent) else { return nil }
         let found = find.map { $0(picture) } ?? detector.mainFace(in: picture)
@@ -116,10 +120,6 @@ final class BeautyPainter {
 /// Làm đẹp một video đã quay, ghi thành file mới; file gốc giữ nguyên. Lúc quay app không làm đẹp để khỏi khựng hình, nên
 /// phần nặng này để lại làm sau.
 final class VideoBeautifier {
-    enum Problem: Error {
-        case noFace
-    }
-
     private let queue = DispatchQueue(label: "dualcam.beautify", qos: .userInitiated)
     private let context = FrameProcessor.makeContext()
     private let find: ((CGImage) -> DetectedFace?)?
@@ -161,14 +161,15 @@ final class VideoBeautifier {
         }
         guard painter.touched > 0 else {
             try? FileManager.default.removeItem(at: output)
-            throw Problem.noFace
+            throw BeautyProblem.noFace
         }
         Log.save.notice("lam dep video: \(Int(source.size.width))x\(Int(source.size.height)) dai \(source.duration.seconds) giay, mat \(Date().timeIntervalSince(started)) giay, \(painter.touched) khung co mat")
         return output
     }
 }
 
-/// Xem thử làm đẹp trên một khung của video. Chỉ hiện phần được làm đẹp (ô camera trước), cho dễ thấy.
+/// Xem thử làm đẹp trên một ảnh, hoặc một khung của video. Video quay kép chỉ hiện phần được làm đẹp (ô camera trước),
+/// cho dễ thấy.
 actor BeautyPreview {
     struct Shot {
         let original: UIImage
@@ -176,15 +177,19 @@ actor BeautyPreview {
         let hasFace: Bool
         /// Chỉ là một phần của khung hình.
         let isPart: Bool
+        /// Khuôn mặt nhỏ so với hình: nên cho xem gần.
+        let canZoom: Bool
     }
 
     private lazy var context = FrameProcessor.makeContext()
+    private let kind: CaptureItem.Kind
     private let find: ((CGImage) -> DetectedFace?)?
     private var painter: BeautyPainter?
-    private var frame: CGImage?
+    private var frame: StillPicture?
     private var seconds: Double = 0
 
-    init(find: ((CGImage) -> DetectedFace?)? = FaceFinder.stand) {
+    init(kind: CaptureItem.Kind = .video, find: ((CGImage) -> DetectedFace?)? = FaceFinder.stand) {
+        self.kind = kind
         self.find = find
     }
 
@@ -196,38 +201,56 @@ actor BeautyPreview {
         return 0
     }
 
-    /// nil khi không đọc được khung này, hoặc đã có lệnh khác thay.
-    func shot(of video: URL, at seconds: Double, areas: [BeautyArea], params: BeautyParams) async -> Shot? {
+    /// `close`: chỉ lấy quanh khuôn mặt (khi `canZoom`). nil khi không đọc được khung này, hoặc đã có lệnh khác thay.
+    func shot(of file: URL, at seconds: Double, areas: [BeautyArea], params: BeautyParams, close: Bool = false) async -> Shot? {
         if frame == nil || seconds != self.seconds {
-            guard await open(video, at: seconds, areas: areas) else { return nil }
+            guard await open(file, at: seconds, areas: areas) else { return nil }
         }
         guard !Task.isCancelled, let painter, let frame else { return nil }
         painter.params = params
-        let image = CIImage(cgImage: frame)
+        let image = frame.upright
         let region = BeautyPainter.region(BeautyArea.rect(in: areas, at: seconds), in: image.extent)
+        var near = region
+        if let box = painter.face?.boundingBox {
+            let face = CGRect(x: region.minX + box.minX * region.width, y: region.minY + box.minY * region.height,
+                              width: box.width * region.width, height: box.height * region.height)
+            near = face.insetBy(dx: -face.width * 0.7, dy: -face.height * 0.7).intersection(region).integral.intersection(region)
+        }
+        let canZoom = near.width > 1 && near.height > 1 && near.width < region.width * 0.65
+        let shown = close && canZoom ? near : region
         // Không đổi không gian màu, chỉ ghi lại đúng tên hệ màu của khung gốc để hai bản trông cùng một màu.
-        let space = frame.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
         func picture(_ image: CIImage) -> UIImage? {
-            context.createCGImage(image, from: region, format: .RGBA8, colorSpace: space).map { UIImage(cgImage: $0) }
+            context.createCGImage(image, from: shown, format: .RGBA8, colorSpace: frame.space).map { UIImage(cgImage: $0) }
         }
         guard let original = picture(image), let edited = picture(painter.paint(image, at: seconds)) else { return nil }
-        return Shot(original: original, edited: edited, hasFace: painter.face != nil, isPart: region != image.extent)
+        return Shot(original: original, edited: edited, hasFace: painter.face != nil, isPart: region != image.extent, canZoom: canZoom)
     }
 
-    private func open(_ video: URL, at seconds: Double, areas: [BeautyArea]) async -> Bool {
-        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: video))
-        generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = Canvas.size
-        generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 10)
-        generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 10)
-        guard let found = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image,
-              !Task.isCancelled else { return false }
-        let painter = BeautyPainter(context: context, params: .standard, areas: areas, interval: .infinity, find: find)
-        _ = painter.paint(CIImage(cgImage: found), at: seconds)
+    private func open(_ file: URL, at seconds: Double, areas: [BeautyArea]) async -> Bool {
+        guard let found = await read(file, at: seconds), !Task.isCancelled else { return false }
+        let painter = BeautyPainter(context: context, params: .standard, areas: areas, interval: .infinity,
+                                    detail: kind == .photo ? 1920 : 1280, find: find)
+        _ = painter.paint(found.upright, at: seconds)
         self.painter = painter
         frame = found
         self.seconds = seconds
         return true
+    }
+
+    private func read(_ file: URL, at seconds: Double) async -> StillPicture? {
+        switch kind {
+        case .photo:
+            return CGImageSourceCreateWithURL(file as CFURL, nil).flatMap { StillPicture(file: $0, maxSide: 2400) }
+        case .video:
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file))
+            generator.appliesPreferredTrackTransform = true
+            // Video lấy từ Thư viện có khi quay ngang.
+            generator.maximumSize = CGSize(width: Canvas.size.height, height: Canvas.size.height)
+            generator.requestedTimeToleranceBefore = CMTime(value: 1, timescale: 10)
+            generator.requestedTimeToleranceAfter = CMTime(value: 1, timescale: 10)
+            guard let found = try? await generator.image(at: CMTime(seconds: seconds, preferredTimescale: 600)).image else { return nil }
+            return StillPicture(found)
+        }
     }
 }
 
