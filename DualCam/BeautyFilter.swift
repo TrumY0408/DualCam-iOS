@@ -555,7 +555,9 @@ struct SkinTables {
         let scale = pow(max(0.02, strength), 2)
         let along = ((color.cb - 0.5) * u + (color.cr - 0.5) * v) / scale
         let across = ((color.cr - 0.5) * u - (color.cb - 0.5) * v) / scale
-        let near = ramp(along, 0.20, 0.60) * (1 - ramp(along, 2.6, 3.6)) * (1 - ramp(abs(across), 0.9, 1.6))
+        // Hồng hơn da nhiều là môi, son: để yên. Chỗ da ửng đỏ chỉ lệch chừng 0,1 tới 0,2.
+        let near = ramp(along, 0.20, 0.60) * (1 - ramp(along, 2.6, 3.6))
+            * (1 - ramp(across, 0.9, 1.6)) * (1 - ramp(-across, 0.3, 0.6))
         // Tối hơn da nhiều là tóc, mày, râu.
         return (same * ramp(color.y, tone.y * 0.40, tone.y * 0.70),
                 max(same, near) * ramp(color.y, tone.y * 0.28, tone.y * 0.50))
