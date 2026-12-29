@@ -1092,7 +1092,7 @@ final class PipelineTests: XCTestCase {
             }
 
             let old = Pixels(before)
-            for (label, shot, texture, spots, flush) in [("tu nhien", soft, 0.36, 0.45, 0.40), ("het thanh", full, 0.18, 0.30, 0.25)] {
+            for (label, shot, texture, spots, flush) in [("tu nhien", soft, 0.42, 0.50, 0.40), ("het thanh", full, 0.25, 0.36, 0.25)] {
                 let new = Pixels(shot)
                 let kept = new.texture(in: picture.cheek) / old.texture(in: picture.cheek)
                 let left = picture.spots.map { new.spot($0) }.reduce(0, +) / picture.spots.map { old.spot($0) }.reduce(0, +)

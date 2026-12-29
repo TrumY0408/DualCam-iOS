@@ -89,7 +89,7 @@ final class BeautyPainter {
     /// hình, không thì da nháy nhẹ mỗi lần đổi bảng.
     private func measureSkin(_ picture: CGImage, _ face: DetectedFace) {
         guard !face.isHeld, let seen = SkinTone(picture: picture, face: face) else { return }
-        let next = tone?.moved(toward: seen, by: 0.25) ?? seen
+        let next = tone?.moved(toward: seen, by: 0.08) ?? seen
         tone = next
         if let skin, skin.tone.distance(to: next) < 0.003 { return }
         skin = SkinTables(next)
