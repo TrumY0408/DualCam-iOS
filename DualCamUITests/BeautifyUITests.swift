@@ -1,8 +1,8 @@
 import XCTest
 
 extension XCUIElement {
-    /// Đợi mà chỉ thỉnh thoảng mới nhìn. `waitForExistence` đọc cả màn hình mỗi giây, máy giả lập dựng hình bằng CPU nên
-    /// phần làm đẹp chậm đi nhiều lần.
+    /// Đợi mà chỉ thỉnh thoảng mới nhìn, vì `waitForExistence` đọc cả màn hình mỗi giây. (Bài này từng rất chậm là do Xcode
+    /// tự quay phim màn hình, đã tắt trong `test-ios.yml`.)
     @MainActor
     func appears(within seconds: Int, every step: UInt32 = 20) -> Bool {
         for _ in 0..<(seconds / Int(step)) {

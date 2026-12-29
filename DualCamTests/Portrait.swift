@@ -19,6 +19,9 @@ struct Portrait {
     let besideFace = CGRect(x: 176, y: 600, width: 14, height: 60)
     let spots = [CGPoint(x: 330, y: 680), CGPoint(x: 402, y: 640), CGPoint(x: 500, y: 590), CGPoint(x: 545, y: 690),
                  CGPoint(x: 350, y: 560), CGPoint(x: 560, y: 600)]
+    /// Một mảng ửng đỏ trên trán, và chỗ da thường ngay cạnh để so.
+    let flush = CGRect(x: 385, y: 355, width: 30, height: 30)
+    let plain = CGRect(x: 485, y: 355, width: 30, height: 30)
     private let box = CGRect(x: 250, y: 330, width: 400, height: 500)
 
     var face: DetectedFace {
@@ -71,6 +74,10 @@ struct Portrait {
         let red = zip(skin, [0.82, 0.58, 0.55]).map(*)
         let mark = try XCTUnwrap(CGGradient(colorsSpace: nil, colors: [color(red, 0.7), color(red, 0)] as CFArray, locations: [0.2, 1]))
         for spot in spots { context.drawRadialGradient(mark, startCenter: spot, startRadius: 0, endCenter: spot, endRadius: 8, options: []) }
+        let pink = zip(skin, [1, 0.86, 0.86]).map(*)
+        let patch = try XCTUnwrap(CGGradient(colorsSpace: nil, colors: [color(pink), color(pink, 0)] as CFArray, locations: [0.5, 1]))
+        let middle = CGPoint(x: flush.midX, y: flush.midY)
+        context.drawRadialGradient(patch, startCenter: middle, startRadius: 0, endCenter: middle, endRadius: 42, options: [])
         // Số giả ngẫu nhiên cố định, để lần nào chạy cũng ra một hình.
         var seed: UInt64 = 7
         func next() -> Double {
@@ -136,6 +143,9 @@ struct Pixels {
     }
 
     func mean(in rect: CGRect) -> Double { average(rect, gray) }
+
+    /// Đỏ hơn xanh lá bao nhiêu.
+    func redness(in rect: CGRect) -> Double { average(rect) { value($0, $1, 0) - value($0, $1, 1) } }
 
     /// Độ gồ ghề nhỏ của da: mỗi điểm lệch bao nhiêu so với trung bình 7 x 7 quanh nó.
     func texture(in rect: CGRect) -> Double {

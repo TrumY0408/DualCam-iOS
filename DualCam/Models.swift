@@ -71,8 +71,8 @@ struct BeautyParams: Equatable {
     static let standard = BeautyParams()
     /// Không làm đẹp: hình giữ nguyên độ nét của camera.
     static let off = BeautyParams(smoothing: 0, brightening: 0, slimming: 0, eyes: 0, teeth: 0)
-    /// Mức mở đầu khi làm đẹp video đã quay: đỡ mụn, đều da, người xem không nhận ra là có sửa.
-    static let natural = BeautyParams(smoothing: 0.45, brightening: 0.2, slimming: 0, eyes: 0, teeth: 0)
+    /// Mức mở đầu khi làm đẹp ảnh, video đã có: da sạch và đều màu như ảnh mẫu, vẫn còn lỗ chân lông.
+    static let natural = BeautyParams(smoothing: 0.6, brightening: 0.35, slimming: 0, eyes: 0, teeth: 0)
 
     var isActive: Bool {
         smoothing > 0.001 || brightening > 0.001 || slimming > 0.001 || eyes > 0.001 || teeth > 0.001

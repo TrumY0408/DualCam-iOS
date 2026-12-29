@@ -1072,7 +1072,7 @@ final class PipelineTests: XCTestCase {
         for file in [piece, short] { try FileManager.default.removeItem(at: file) }
     }
 
-    /// Làm đẹp video phải tự nhiên: mờ mụn nhưng còn vân da, tóc và nền không đổi, cổ sáng theo mặt, da nào cũng đúng.
+    /// Làm đẹp phải tự nhiên: hết mụn, hết ửng đỏ nhưng còn vân da, tóc và nền không đổi, cổ sáng theo mặt, da nào cũng đúng.
     /// Khuôn mặt được vẽ ra; ảnh trước / sau lưu lại để xem bằng mắt.
     func testVideoBeautyLooksNatural() throws {
         let context = FrameProcessor.makeContext()
@@ -1092,16 +1092,19 @@ final class PipelineTests: XCTestCase {
             }
 
             let old = Pixels(before)
-            for (label, shot, texture, spots) in [("tu nhien", soft, 0.60, 0.85), ("het thanh", full, 0.35, 0.65)] {
+            for (label, shot, texture, spots, flush) in [("tu nhien", soft, 0.36, 0.45, 0.40), ("het thanh", full, 0.18, 0.30, 0.25)] {
                 let new = Pixels(shot)
                 let kept = new.texture(in: picture.cheek) / old.texture(in: picture.cheek)
                 let left = picture.spots.map { new.spot($0) }.reduce(0, +) / picture.spots.map { old.spot($0) }.reduce(0, +)
                 func change(_ rect: CGRect) -> Double { new.mean(in: rect) - old.mean(in: rect) }
                 let face = change(picture.cheek), neck = change(picture.neck)
-                print("\(name) \(label): van da con \(kept), mun con \(left), ma +\(face), co +\(neck), toc \(change(picture.hair)), nen \(change(picture.background))")
+                func flushed(_ shot: Pixels) -> Double { shot.redness(in: picture.flush) - shot.redness(in: picture.plain) }
+                let red = abs(flushed(new)) / flushed(old)
+                print("\(name) \(label): van da con \(kept), mun con \(left), ung do con \(red), ma +\(face), co +\(neck), toc \(change(picture.hair)), nen \(change(picture.background))")
                 XCTAssertGreaterThan(kept, texture, "\(name) \(label): mat van da, da thanh nhua")
                 XCTAssertLessThan(kept, 1.05, "\(name) \(label): van da bi dam len")
                 XCTAssertLessThan(left, spots, "\(name) \(label): mun khong mo di")
+                XCTAssertLessThan(red, flush, "\(name) \(label): cho ung do chua deu mau")
                 XCTAssertGreaterThan(face, 0.5, "\(name) \(label): da khong sang len")
                 XCTAssertLessThan(face, 32, "\(name) \(label): sang qua muc")
                 XCTAssertEqual(neck, face, accuracy: max(2.5, face * 0.4), "\(name) \(label): mat va co lech mau")

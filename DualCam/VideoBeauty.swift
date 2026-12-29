@@ -31,7 +31,7 @@ final class BeautyPainter {
     private var lastFrame: Double?
     private var lastFace: DetectedFace?
     private var tone: SkinTone?
-    private var skin: (tone: SkinTone, cube: Data)?
+    private var skin: SkinTables?
 
     /// `natural`: kiểu nhẹ tay cho video làm đẹp sau khi quay; false = cùng kiểu với ảnh (phim của Live Photo).
     /// `areas`: khuôn mặt nằm ở vùng nào trên hình (rỗng = cả hình). `interval`: bao nhiêu giây phim thì tìm mặt một lần.
@@ -82,16 +82,17 @@ final class BeautyPainter {
         lastFrame = seconds
         if let face { lastFace = face }
         guard let lastFace, let skin, level > 0 else { return part }
-        return beauty.retouch(part, face: lastFace, skin: skin.cube, params: params.scaled(by: level))
+        return beauty.retouch(part, face: lastFace, skin: skin, params: params.scaled(by: level))
     }
 
-    /// Đo lại màu da mỗi lần tìm thấy mặt; bảng màu chỉ dựng lại khi màu đổi đủ để thấy.
+    /// Đo lại màu da mỗi lần tìm thấy mặt; bảng màu chỉ dựng lại khi màu đổi. Bước đổi phải nhỏ hơn một mức sáng của màn
+    /// hình, không thì da nháy nhẹ mỗi lần đổi bảng.
     private func measureSkin(_ picture: CGImage, _ face: DetectedFace) {
         guard !face.isHeld, let seen = SkinTone(picture: picture, face: face) else { return }
         let next = tone?.moved(toward: seen, by: 0.25) ?? seen
         tone = next
-        if let skin, skin.tone.distance(to: next) < 0.008 { return }
-        skin = (next, next.cube())
+        if let skin, skin.tone.distance(to: next) < 0.003 { return }
+        skin = SkinTables(next)
     }
 
     private func search(_ part: CIImage) -> DetectedFace? {
