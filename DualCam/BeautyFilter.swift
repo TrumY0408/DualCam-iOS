@@ -108,9 +108,10 @@ final class BeautyFilter {
     /// Mức chỉnh theo ảnh và video mẫu:
     /// - lấp đốm sẫm (mụn, nốt, chân râu) bằng màu da ngay cạnh, rồi mới làm mịn, nên không để lại quầng mờ quanh đốm,
     /// - đều màu: vết đỏ, vết vàng nâu, bóng râu lấy màu của vùng da quanh nó. Không kéo cả mặt về một màu: má, mũi vẫn hồng
-    ///   hơn trán và cằm như người thật, quay nghiêng hay ngửa mặt thì màu không đổi, và không lệch với cổ,
+    ///   hơn trán và cằm như người thật, quay nghiêng hay ngửa mặt thì màu không đổi,
+    /// - da hồng tái thì ấm lên, cả mặt lẫn cổ, tới tỉ lệ vàng / đỏ của ảnh mẫu là dừng (thiếu bước này da trông xám nâu),
     /// - chỗ da sẫm và quầng dưới mắt sáng thêm một chút,
-    /// - giữ một phần lỗ chân lông và vệt bóng sáng trên trán, mũi, nên da không thành nhựa, mặt không bẹt,
+    /// - giữ một phần lỗ chân lông; bóng sáng trên trán, mũi trong và trắng hơn, nên da không thành nhựa, mặt không bẹt,
     /// - chỉ đụng chỗ có màu da (`skin`): tóc, mày, kính, nền không bị mờ hay sáng theo,
     /// - làm sáng phần tối và vừa, giữ độ tươi của da; cổ và tai sáng theo để mặt không trắng hơn cổ,
     /// - thon mặt, to mắt, trắng răng nhẹ hơn kiểu chụp ảnh, kéo hết thanh vẫn giống người thật.
@@ -123,6 +124,8 @@ final class BeautyFilter {
         // Mặt, tai và cổ.
         let head = Oval(center: CGPoint(x: shape.center.x + sin(shape.angle) * drop, y: shape.center.y - cos(shape.angle) * drop),
                         radii: CGSize(width: size * 1.15, height: shape.box.height * 1.45))
+        let around = Self.ellipse(center: head.center, radii: head.radii, angle: shape.angle,
+                                  inside: .white, outside: .black, softness: 0.7)
         let reach = max(head.radii.width, head.radii.height)
         let region = CGRect(x: head.center.x - reach, y: head.center.y - reach, width: reach * 2, height: reach * 2)
             .union(shape.bounds)
@@ -161,30 +164,35 @@ final class BeautyFilter {
             let filled = small
                 .applyingFilter("CIMorphologyRectangleMaximum", parameters: ["inputWidth": 7, "inputHeight": 7])
                 .applyingFilter("CIMorphologyRectangleMinimum", parameters: ["inputWidth": 7, "inputHeight": 7])
-            let even = filled.applyingGaussianBlur(sigma: Double(Self.workWidth * (0.012 + 0.014 * amount)))
+            let even = filled.applyingGaussianBlur(sigma: Double(Self.workWidth * (0.012 + 0.018 * amount)))
             // Trọng số giữ cạnh: 1 ở vùng phẳng, về 0 ở cạnh mạnh (viền mũi, tóc, kính). Đốm đã lấp nên không bị coi là cạnh.
-            let flat = filled
+            let level = filled
                 .applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: even])
                 .applyingFilter("CIMaximumComponent")
                 .applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: -7, y: 0, z: 0, w: 0),
-                    "inputGVector": CIVector(x: 0, y: -7, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: -7, w: 0),
+                    "inputRVector": CIVector(x: -6, y: 0, z: 0, w: 0),
+                    "inputGVector": CIVector(x: 0, y: -6, z: 0, w: 0),
+                    "inputBVector": CIVector(x: 0, y: 0, z: -6, w: 0),
                     "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
                     "inputBiasVector": CIVector(x: 1, y: 1, z: 1, w: 0)
                 ])
                 .applyingFilter("CIColorClamp")
-                .applyingGaussianBlur(sigma: Double(Self.workWidth * 0.006))
+            // Chỗ bị lấp quá nhiều là sợi tóc, lông mày chứ không phải mụn: để yên, không thì chân tóc nhoè màu da.
+            let bare = Self.scale(minus(filled, small).applyingFilter("CIMaximumComponent"), by: -1 / 0.12, plus: 0.22 / 0.12)
+                .applyingFilter("CIColorClamp")
+            let flat = Self.multiply(level, bare).applyingGaussianBlur(sigma: Double(Self.workWidth * 0.006))
             func back(_ picture: CIImage) -> CIImage {
                 picture.transformed(by: CGAffineTransform(scaleX: 1 / zoom, y: 1 / zoom)).cropped(to: extent)
             }
             let base = back(even)
-            let texture = 0.85 - 0.40 * params.smoothing
-            let shine = Self.scale(minus(light, base), by: 0.5)
+            let texture = 0.68 - 0.50 * params.smoothing
+            // Bóng sáng lấy ở cỡ lớn hơn lỗ chân lông, không thì da lại sần.
+            let shine = Self.scale(minus(back(small.applyingGaussianBlur(sigma: Double(Self.workWidth * 0.010))), base), by: 0.85)
             let smooth = minus(plus(Self.scale(minus(image, light), by: texture), plus(shine, base)),
                                Self.scale(minus(light, image), by: texture))
 
-            let radii = CGSize(width: size * 0.61, height: shape.box.height * 0.74)
+            // Rộng hơn khung mặt nhiều: quay nghiêng thì khung không tới má gần tai. Tóc, nền đã có mặt nạ màu da chừa ra.
+            let radii = CGSize(width: size * 0.80, height: shape.box.height * 0.88)
             let inner = Self.multiply(Self.ellipse(center: shape.center, radii: radii, angle: shape.angle,
                                                    inside: .white, outside: .black, softness: 0.30), Self.featureHoles(shape))
             let place = Self.multiply(inner, Self.channel(likeness, 1))
@@ -192,30 +200,31 @@ final class BeautyFilter {
             result = blend(smooth, over: image, Self.scale(Self.multiply(place, back(flat)), by: strength))
 
             // Đều màu, độ sáng giữ nguyên. Màu quanh đó tính từ da thôi: chỗ là tóc, nền thì thay bằng màu da chung.
-            let share = min(1, 1.4 * params.smoothing)
-            let tone = skin.tone.warmed.rgb, none = CIVector(x: 0, y: 0, z: 0, w: 0)
+            let tone = skin.tone.rgb, none = CIVector(x: 0, y: 0, z: 0, w: 0)
             let plain = small.applyingFilter("CIColorMatrix", parameters: [
                 "inputRVector": none, "inputGVector": none, "inputBVector": none, "inputAVector": none,
                 "inputBiasVector": CIVector(x: tone.red, y: tone.green, z: tone.blue, w: 1)
             ])
-            let own = Self.scale(Self.channel(likeness, 1), by: 0.6).clampedToExtent().transformed(by: toSmall)
-            let nearby = back(blend(small, over: plain, own).applyingGaussianBlur(sigma: Double(Self.workWidth * 0.12)))
+            let own = Self.scale(Self.channel(likeness, 1), by: 0.75).clampedToExtent().transformed(by: toSmall)
+            let nearby = back(blend(small, over: plain, own).applyingGaussianBlur(sigma: Double(Self.workWidth * 0.10)))
             let toned = nearby.applyingFilter("CIColorBlendMode", parameters: [kCIInputBackgroundImageKey: result])
-            result = blend(toned, over: result, Self.scale(Self.multiply(inner, Self.channel(likeness, 2)), by: share))
+            result = blend(toned, over: result, Self.scale(Self.multiply(inner, Self.channel(likeness, 2)), by: min(1, 1.3 * params.smoothing)))
 
-            // Đỡ tối ở chỗ sẫm; dưới mắt được trọn mức, chỗ khác chưa tới một nửa.
+            // Đỡ tối ở chỗ sẫm, làm trong vệt bóng; dưới mắt được trọn mức, chỗ khác chưa tới một nửa.
             let lift = Self.scale(Self.underEyes(shape), by: 0.625, plus: 0.375)
-            result = blend(recolored(result, skin.lifted), over: result, Self.scale(Self.multiply(place, lift), by: share))
+            result = blend(recolored(result, skin.lifted), over: result,
+                           Self.scale(Self.multiply(place, lift), by: min(1, 1.4 * params.smoothing)))
+            let warm = Self.multiply(around, Self.channel(likeness, 1))
+            result = blend(Self.yellower(result, by: skin.tone.warmth), over: result,
+                           Self.scale(warm, by: min(1, 1.8 * params.smoothing)))
                 .cropped(to: region)
                 .composited(over: image)
         }
 
         if params.brightening > 0.001 {
-            let around = Self.ellipse(center: head.center, radii: head.radii, angle: shape.angle,
-                                      inside: .white, outside: .black, softness: 0.7)
             let lifted = result
                 .applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 - 0.18 * params.brightening])
-                .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + 0.15 * params.brightening])
+                .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + 0.10 * params.brightening])
             result = blend(lifted, over: result, Self.multiply(around, Self.channel(likeness, 0)))
                 .cropped(to: region)
                 .composited(over: result)
@@ -422,6 +431,19 @@ final class BeautyFilter {
         ])
     }
 
+    /// Nhân phần vàng của màu lên, độ sáng và phần đỏ giữ nguyên.
+    private static func yellower(_ image: CIImage, by factor: Double) -> CIImage {
+        let more = CGFloat(factor - 1), r: CGFloat = 0.2126, g: CGFloat = 0.7152, b: CGFloat = 0.0722
+        let side = b / g * more
+        return image.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: side * r, y: 1 + side * g, z: side * (b - 1), w: 0),
+            "inputBVector": CIVector(x: -more * r, y: -more * g, z: 1 + more * (1 - b), w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
+        ]).applyingFilter("CIColorClamp")
+    }
+
     /// Elip mềm: gradient tròn được kéo giãn, xoay và dời tới vị trí.
     private static func ellipse(center: CGPoint, radii: CGSize, angle: CGFloat,
                                 inside: CIColor, outside: CIColor, softness: CGFloat) -> CIImage {
@@ -508,23 +530,16 @@ struct SkinTone {
         self.init(y: median(\.y), cb: median(\.cb), cr: median(\.cr))
     }
 
-    /// Đi dần về màu vừa đo, để độ sáng của da không nháy theo từng khung.
-    func moved(toward next: SkinTone, by share: Double) -> SkinTone {
-        var result = self
-        result.y += (next.y - y) * share
-        result.cb += (next.cb - cb) * share
-        result.cr += (next.cr - cr) * share
-        return result
-    }
-
     func distance(to other: SkinTone) -> Double {
         max(abs(y - other.y), abs(cb - other.cb), abs(cr - other.cr))
     }
 
-    /// Da hồng tái thì ấm lên một chút, tới tỉ lệ vàng / đỏ của ảnh mẫu là dừng. Da đã đủ vàng (hay đèn vàng) giữ nguyên.
-    var warmed: SkinTone {
+    /// Phần vàng phải nhân lên bao nhiêu để da hồng tái ấm tới tỉ lệ vàng / đỏ của ảnh mẫu. Da đã đủ vàng, đèn vàng, video
+    /// HDR (con số màu nén khác, vàng sẵn) và ảnh đen trắng thì gần như 1. Không để đúng 1: Core Image bỏ hẳn bước này thì
+    /// chuỗi bộ lọc đổi, phải biên dịch lại giữa phim.
+    var warmth: Double {
         let red = cr - 0.5, yellow = 0.5 - cb
-        return SkinTone(y: y, cb: 0.5 - max(yellow, min(yellow * 1.35, red * 0.72)), cr: cr)
+        return max(1.001, min(1.45, red * 0.82 / max(0.004, yellow)))
     }
 }
 
@@ -535,10 +550,11 @@ struct SkinTables {
     /// Màu này giống da tới đâu. Đỏ: đúng màu da. Xanh lá: nhận cả vết đỏ, vết vàng nâu, da trong bóng. Xanh dương: như xanh
     /// lá nhưng chừa vệt bóng sáng, để vệt bóng vẫn trắng chứ không ngả vàng.
     let likeness: Data
-    /// Đỡ tối ở chỗ sẫm hơn da, giữ nguyên màu.
+    /// Đỡ tối ở chỗ sẫm hơn da, giữ nguyên màu; vệt bóng sáng thì trong và trắng hơn.
     let lifted: Data
 
-    init(_ tone: SkinTone) {
+    /// `deep`: phim HDR, vệt bóng đã sáng sẵn nên không thêm nữa.
+    init(_ tone: SkinTone, deep: Bool = false) {
         let side = Self.side, last = Double(side - 1), count = side * side * side * 4
         var like = [Float](repeating: 1, count: count), light = like
         var index = 0
@@ -551,10 +567,13 @@ struct SkinTables {
                     like[index] = Float(found.strict)
                     like[index + 1] = Float(found.wide)
                     like[index + 2] = Float(found.matte)
-                    let more = max(0, tone.y - color.y) * 0.40 * Self.ramp(color.y / max(0.02, tone.y), 0.25, 0.60)
-                    light[index] = Float(min(1, rgb.0 + more))
-                    light[index + 1] = Float(min(1, rgb.1 + more))
-                    light[index + 2] = Float(min(1, rgb.2 + more))
+                    let share = color.y / max(0.02, tone.y)
+                    let more = max(0, tone.y - color.y) * 0.40 * Self.ramp(share, 0.25, 0.60)
+                    let white = deep ? 0 : 0.80 * Self.ramp(share, 1, 1.40)
+                    func raised(_ value: Double) -> Float { Float(min(1, value + more + (1 - value) * white)) }
+                    light[index] = raised(rgb.0)
+                    light[index + 1] = raised(rgb.1)
+                    light[index + 2] = raised(rgb.2)
                     index += 4
                 }
             }

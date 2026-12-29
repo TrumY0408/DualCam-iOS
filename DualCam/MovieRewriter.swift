@@ -29,6 +29,7 @@ final class MovieRewriter {
         fileprivate let bitRate: Int
         fileprivate let frameRate: Int
         fileprivate let colors: Colors
+        var isDeep: Bool { colors.isDeep }
         fileprivate var pixelFormat: OSType {
             colors.isDeep ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : MovieRecorder.cameraPixelFormat
         }
@@ -110,6 +111,43 @@ final class MovieRewriter {
                       colors: Colors(formats.first))
     }
 
+    /// Đọc qua phim một lượt mà không ghi gì: `visit` nhận từng khung đã đứng thẳng và giây của nó, đúng như `paint` sẽ nhận.
+    func scan(_ source: Source, isCancelled: () -> Bool, progress: (Double) -> Void, visit: (CIImage, Double) -> Void) throws {
+        let reader = try AVAssetReader(asset: source.asset)
+        let frames = try Self.addFrames(of: source, to: reader)
+        guard reader.startReading() else { throw reader.error ?? Failure(reason: "khong doc duoc phim") }
+        let length = max(0.001, source.duration.seconds)
+        var hasMore = true
+        while hasMore, !isCancelled() {
+            autoreleasepool {
+                guard let sample = frames.copyNextSampleBuffer() else {
+                    hasMore = false
+                    return
+                }
+                guard let picture = CMSampleBufferGetImageBuffer(sample) else { return }
+                let seconds = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+                visit(PhotoComposer.turned(CIImage(cvPixelBuffer: picture), by: source.turn), seconds)
+                progress(min(1, max(0, seconds / length)))
+            }
+        }
+        if isCancelled() {
+            reader.cancelReading()
+            throw CancellationError()
+        }
+        guard reader.status == .completed else { throw reader.error ?? Failure(reason: "doc do dang") }
+    }
+
+    private static func addFrames(of source: Source, to reader: AVAssetReader) throws -> AVAssetReaderTrackOutput {
+        let frames = AVAssetReaderTrackOutput(track: source.video, outputSettings: [
+            kCVPixelBufferPixelFormatTypeKey as String: source.pixelFormat,
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ])
+        frames.alwaysCopiesSampleData = false
+        guard reader.canAdd(frames) else { throw Failure(reason: "khong doc duoc hinh") }
+        reader.add(frames)
+        return frames
+    }
+
     /// Ghi phim mới vào `url`; hỏng hoặc bị huỷ thì tự xoá file dở. Chạy xong mới trả về, nên gọi trên hàng đợi riêng.
     /// `paint`: nhận khung đã đứng thẳng và giây của nó trong phim, trả về khung đã sửa (gọi lần lượt từ đầu tới cuối).
     func write(_ source: Source, to url: URL, live: LiveTag? = nil, isCancelled: @escaping () -> Bool = { false },
@@ -131,13 +169,7 @@ final class MovieRewriter {
         }
 
         let reader = try AVAssetReader(asset: source.asset)
-        let frames = AVAssetReaderTrackOutput(track: source.video, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: source.pixelFormat,
-            kCVPixelBufferMetalCompatibilityKey as String: true
-        ])
-        frames.alwaysCopiesSampleData = false
-        guard reader.canAdd(frames) else { throw Failure(reason: "khong doc duoc hinh") }
-        reader.add(frames)
+        let frames = try Self.addFrames(of: source, to: reader)
         var sound: AVAssetReaderTrackOutput?
         if let track = source.audio {
             let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)

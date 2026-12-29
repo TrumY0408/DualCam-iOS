@@ -7,7 +7,7 @@ import Vision
 /// Làm đẹp và lọc màu từng khung của một phim đã quay xong, lần lượt từ đầu tới cuối.
 final class BeautyPainter {
     var params: BeautyParams
-    /// Khuôn mặt thấy ở lần tìm gần nhất.
+    /// Khuôn mặt đang được làm đẹp.
     private(set) var face: DetectedFace?
     /// Số khung đã làm đẹp.
     private(set) var touched = 0
@@ -18,6 +18,7 @@ final class BeautyPainter {
     private let interval: Double
     private let detail: CGFloat
     private let natural: Bool
+    private let deep: Bool
     private let find: ((CGImage) -> DetectedFace?)?
     private let beauty = BeautyFilter()
     private var detector = FaceDetector(label: "movie")
@@ -25,21 +26,20 @@ final class BeautyPainter {
     private var lastArea = BeautyArea.full
 
     // Kiểu tự nhiên.
-    /// Mặt vừa mất dấu hay vừa hiện ra: đổi dần trong bấy nhiêu giây, không bật tắt cái phụt.
-    private static let fade = 0.35
-    private var level = 0.0
-    private var lastFrame: Double?
-    private var lastFace: DetectedFace?
     private var tone: SkinTone?
     private var skin: SkinTables?
+    private var looks: [FacePath.Look] = []
+    private var path: FacePath?
 
     /// `natural`: kiểu nhẹ tay cho video làm đẹp sau khi quay; false = cùng kiểu với ảnh (phim của Live Photo).
     /// `areas`: khuôn mặt nằm ở vùng nào trên hình (rỗng = cả hình). `interval`: bao nhiêu giây phim thì tìm mặt một lần.
     /// `detail`: tìm mặt trên hình thu nhỏ, cạnh dài bấy nhiêu điểm ảnh.
+    /// `deep`: phim HDR.
     /// `find`: thay cho Vision trong bài kiểm thử, vì máy giả lập không nhận ra mặt.
-    init(context: CIContext, params: BeautyParams, filter: ColorFilter = .original, natural: Bool = true,
+    init(context: CIContext, params: BeautyParams, filter: ColorFilter = .original, natural: Bool = true, deep: Bool = false,
          areas: [BeautyArea] = [], interval: Double, detail: CGFloat = 1280, find: ((CGImage) -> DetectedFace?)? = nil) {
         self.natural = natural
+        self.deep = deep
         self.detail = detail
         self.context = context
         self.params = params
@@ -49,50 +49,65 @@ final class BeautyPainter {
         self.find = find
     }
 
+    /// Lượt đầu của một phim: chỉ tìm mặt và đo màu da, gọi lần lượt từng khung. Xong thì gọi `settle` rồi mới `paint`.
+    func look(_ image: CIImage, at seconds: Double) {
+        let area = BeautyArea.rect(in: areas, at: seconds)
+        guard follow(Self.part(of: image, area), area, at: seconds) else { return }
+        // Mặt vừa mất dấu mà bộ bám còn giữ chỗ thì đứng yên một chỗ: bỏ, để `FacePath` nối theo đường mặt đi thật.
+        if let face, !face.isHeld, let tone { looks.append(FacePath.Look(time: seconds, area: area.size, face: face, tone: tone)) }
+    }
+
+    /// Cả phim không thấy mặt nào thì trả về false.
+    func settle() -> Bool {
+        path = FacePath(looks)
+        looks = []
+        return path?.isEmpty == false
+    }
+
     func paint(_ image: CIImage, at seconds: Double) -> CIImage {
         guard params.isActive else { return ColorFilterRenderer.apply(filter, to: image) }
         let area = BeautyArea.rect(in: areas, at: seconds)
+        let part = Self.part(of: image, area)
+        var level = 1.0
+        if let path {
+            let spot = path.spot(at: seconds, area: area.size)
+            face = spot?.face
+            tone = spot?.tone
+            level = spot?.level ?? 0
+        } else {
+            _ = follow(part, area, at: seconds)
+        }
+        if face != nil { touched += 1 }
+        let edited = natural ? retouch(part, level: level) : beauty.apply(to: part, face: face, params: params)
+        return ColorFilterRenderer.apply(filter, to: part.extent == image.extent ? edited : edited.composited(over: image))
+    }
+
+    private func retouch(_ part: CIImage, level: Double) -> CIImage {
+        guard let face, let tone, level > 0 else { return part }
+        // Bảng màu chỉ dựng lại khi màu đổi. Bước đổi phải nhỏ hơn một mức sáng của màn hình, không thì da nháy nhẹ.
+        let tables: SkinTables
+        if let skin, skin.tone.distance(to: tone) < 0.003 { tables = skin } else { tables = SkinTables(tone, deep: deep) }
+        skin = tables
+        return beauty.retouch(part, face: face, skin: tables, params: params.scaled(by: level))
+    }
+
+    /// Tìm mặt nếu đã tới lượt. Trả về false khi chưa tới.
+    private func follow(_ part: CIImage, _ area: CGRect, at seconds: Double) -> Bool {
         if area.size != lastArea.size {
             // Vừa đổi camera hay đổi kiểu ghép: mặt cũ không còn đúng chỗ. Chỉ kéo ô nhỏ thì mặt đi theo ô, vẫn bám tiếp.
             detector = FaceDetector(label: "movie")
             lastSearch = -.infinity
-            lastFrame = nil
-            lastFace = nil
-            tone = nil
         }
         lastArea = area
+        guard seconds - lastSearch >= interval || seconds < lastSearch else { return false }
+        face = search(part)
+        lastSearch = seconds
+        return true
+    }
+
+    private static func part(of image: CIImage, _ area: CGRect) -> CIImage {
         let region = Self.region(area, in: image.extent)
-        let part = region == image.extent ? image : image.cropped(to: region)
-        if seconds - lastSearch >= interval || seconds < lastSearch {
-            face = search(part)
-            lastSearch = seconds
-        }
-        if face != nil { touched += 1 }
-        let edited = natural ? retouch(part, at: seconds) : beauty.apply(to: part, face: face, params: params)
-        return ColorFilterRenderer.apply(filter, to: region == image.extent ? edited : edited.composited(over: image))
-    }
-
-    private func retouch(_ part: CIImage, at seconds: Double) -> CIImage {
-        if let lastFrame {
-            let step = max(0, seconds - lastFrame) / Self.fade
-            level = min(1, max(0, level + (face == nil ? -step : step)))
-        } else {
-            level = face == nil ? 0 : 1
-        }
-        lastFrame = seconds
-        if let face { lastFace = face }
-        guard let lastFace, let skin, level > 0 else { return part }
-        return beauty.retouch(part, face: lastFace, skin: skin, params: params.scaled(by: level))
-    }
-
-    /// Đo lại màu da mỗi lần tìm thấy mặt; bảng màu chỉ dựng lại khi màu đổi. Bước đổi phải nhỏ hơn một mức sáng của màn
-    /// hình, không thì da nháy nhẹ mỗi lần đổi bảng.
-    private func measureSkin(_ picture: CGImage, _ face: DetectedFace) {
-        guard !face.isHeld, let seen = SkinTone(picture: picture, face: face) else { return }
-        let next = tone?.moved(toward: seen, by: 0.08) ?? seen
-        tone = next
-        if let skin, skin.tone.distance(to: next) < 0.003 { return }
-        skin = SkinTables(next)
+        return region == image.extent ? image : image.cropped(to: region)
     }
 
     private func search(_ part: CIImage) -> DetectedFace? {
@@ -102,7 +117,7 @@ final class BeautyPainter {
         let small = scale < 1 ? FrameProcessor.shrink(moved, by: scale, best: false) : moved
         guard let picture = context.createCGImage(small, from: small.extent) else { return nil }
         let found = find.map { $0(picture) } ?? detector.mainFace(in: picture)
-        if natural, let found { measureSkin(picture, found) }
+        if natural { tone = found.flatMap { SkinTone(picture: picture, face: $0) } }
         return found
     }
 
@@ -124,6 +139,8 @@ final class VideoBeautifier {
     private let queue = DispatchQueue(label: "dualcam.beautify", qos: .userInitiated)
     private let context = FrameProcessor.makeContext()
     private let find: ((CGImage) -> DetectedFace?)?
+    /// Lượt tìm mặt chiếm chừng bấy nhiêu phần thời gian.
+    private static let lookShare = 0.3
 
     init(find: ((CGImage) -> DetectedFace?)? = FaceFinder.stand) {
         self.find = find
@@ -136,20 +153,27 @@ final class VideoBeautifier {
         let source = try await MovieRewriter.open(video)
         let output = FileManager.default.temporaryDirectory
             .appendingPathComponent("DualCam-dep-\(UUID().uuidString)").appendingPathExtension("mov")
-        let painter = BeautyPainter(context: context, params: params, areas: areas, interval: 0.03, find: find)
+        let painter = BeautyPainter(context: context, params: params, deep: source.isDeep, areas: areas, interval: 0.03, find: find)
         let rewriter = MovieRewriter(context: context)
         let cancelled = Locked(false), shown = Locked(-1)
         do {
             try await withTaskCancellationHandler {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     queue.async {
+                        /// Hai lượt chung một thanh tiến độ.
+                        func report(_ value: Double) {
+                            let percent = Int(value * 100)
+                            guard percent != shown.get() else { return }
+                            shown.set(percent)
+                            progress(value)
+                        }
+                        let first = Self.lookShare
                         continuation.resume(with: Result {
-                            try rewriter.write(source, to: output, isCancelled: { cancelled.get() }, progress: { value in
-                                let percent = Int(value * 100)
-                                guard percent != shown.get() else { return }
-                                shown.set(percent)
-                                progress(value)
-                            }, paint: { painter.paint($0, at: $1) })
+                            try rewriter.scan(source, isCancelled: { cancelled.get() }, progress: { report($0 * first) },
+                                              visit: { painter.look($0, at: $1) })
+                            guard painter.settle() else { throw BeautyProblem.noFace }
+                            try rewriter.write(source, to: output, isCancelled: { cancelled.get() },
+                                               progress: { report(first + $0 * (1 - first)) }, paint: { painter.paint($0, at: $1) })
                         })
                     }
                 }
@@ -159,10 +183,6 @@ final class VideoBeautifier {
         } catch {
             Log.save.error("lam dep video hong: \(String(describing: error), privacy: .public)")
             throw error
-        }
-        guard painter.touched > 0 else {
-            try? FileManager.default.removeItem(at: output)
-            throw BeautyProblem.noFace
         }
         Log.save.notice("lam dep video: \(Int(source.size.width))x\(Int(source.size.height)) dai \(source.duration.seconds) giay, mat \(Date().timeIntervalSince(started)) giay, \(painter.touched) khung co mat")
         return output

@@ -1092,7 +1092,7 @@ final class PipelineTests: XCTestCase {
             }
 
             let old = Pixels(before)
-            for (label, shot, texture, spots, flush) in [("tu nhien", soft, 0.42, 0.50, 0.40), ("het thanh", full, 0.25, 0.36, 0.25)] {
+            for (label, shot, texture, spots, flush) in [("tu nhien", soft, 0.25, 0.42, 0.42), ("het thanh", full, 0.08, 0.34, 0.36)] {
                 let new = Pixels(shot)
                 let kept = new.texture(in: picture.cheek) / old.texture(in: picture.cheek)
                 let left = picture.spots.map { new.spot($0) }.reduce(0, +) / picture.spots.map { old.spot($0) }.reduce(0, +)
@@ -1138,29 +1138,74 @@ final class PipelineTests: XCTestCase {
         }
     }
 
-    /// Mặt hiện ra hay mất dấu: tác dụng đổi dần, không bật tắt cái phụt.
+    /// Mặt hiện ra hay đi mất: tác dụng đổi dần, không bật tắt cái phụt.
     func testVideoBeautyFadesIn() throws {
         let context = FrameProcessor.makeContext()
         let image = CIImage(cvPixelBuffer: try makeCameraBuffer(top: .skin, bottom: .skin))
         var visible = false
         let painter = BeautyPainter(context: context, params: BeautyParams(smoothing: 0, brightening: 1, slimming: 0, eyes: 0, teeth: 0),
                                     interval: 0.03) { _ in visible ? Self.middleFace : nil }
+        for index in 0...20 {
+            visible = (5...10).contains(index)
+            painter.look(image, at: Double(index) / 10)
+        }
+        XCTAssertTrue(painter.settle())
         func green(at seconds: Double) throws -> Int {
             let shot = try XCTUnwrap(context.createCGImage(painter.paint(image, at: seconds), from: image.extent))
             return pixel(shot, at: CGPoint(x: 540, y: 960))[1]
         }
         let plain = try green(at: 0)
-        visible = true
-        let rising = try [0.1, 0.2, 0.3, 0.5].map(green)
+        let rising = try [0.2, 0.35, 0.5, 0.75].map(green)
         XCTAssertEqual(rising, rising.sorted())
         XCTAssertGreaterThan(rising[3], plain + 6)
         XCTAssertLessThan(rising[0], rising[3] - 2, "khong duoc bat len ngay: \(plain) \(rising)")
-        visible = false
-        let falling = try [0.6, 1.0].map(green)
+        let falling = try [1.2, 1.6].map(green)
         XCTAssertLessThan(falling[0], rising[3] + 1)
         XCTAssertGreaterThan(falling[0], plain, "khong duoc tat ngay: \(plain) \(falling)")
         XCTAssertEqual(falling[1], plain)
-        XCTAssertEqual(painter.touched, 4)
+        XCTAssertEqual(painter.touched, 5)
+
+        let blind = BeautyPainter(context: context, params: .natural, interval: 0.03) { _ in nil }
+        blind.look(image, at: 0)
+        XCTAssertFalse(blind.settle())
+    }
+
+    /// Mất dấu mặt một lúc rồi thấy lại (quay nghiêng, chạm mép hình): đoạn đó vẫn được làm đẹp, mặt nạ đi theo đường nối.
+    func testFacePathBridgesGaps() throws {
+        let area = CGSize(width: 1, height: 1)
+        func look(_ time: Double, x: CGFloat, eye: Bool = true, tone: Double = 0.7, area: CGSize = CGSize(width: 1, height: 1)) -> FacePath.Look {
+            var face = DetectedFace(observation: VNFaceObservation(boundingBox: CGRect(x: x, y: 0.4, width: 0.2, height: 0.2)))
+            if eye { face.leftEye = CGRect(x: x + 0.05, y: 0.5, width: 0.04, height: 0.02) }
+            return FacePath.Look(time: time, area: area, face: face, tone: SkinTone(y: tone, cb: 0.45, cr: 0.58))
+        }
+        let path = FacePath([look(1, x: 0.2), look(1.4, x: 0.3, eye: false, tone: 0.72), look(4, x: 0.3), look(4.5, x: 0.75),
+                             look(6, x: 0.3), look(6.1, x: 0.3, area: CGSize(width: 0.3, height: 0.3))])
+        let middle = try XCTUnwrap(path.spot(at: 1.2, area: area))
+        XCTAssertEqual(middle.level, 1)
+        XCTAssertEqual(middle.face.boundingBox.minX, 0.25, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(middle.face.leftEye).minX, 0.30, accuracy: 0.001, "mat chi thay o mot lan van di theo khung mat")
+        XCTAssertEqual(middle.tone.y, 0.71, accuracy: 0.002)
+        XCTAssertNil(path.spot(at: 2.7, area: area), "mat mat lau thi thoi")
+        XCTAssertNil(path.spot(at: 0.5, area: area))
+        XCTAssertEqual(try XCTUnwrap(path.spot(at: 0.825, area: area)).level, 0.5, accuracy: 0.01)
+        let jump = try XCTUnwrap(path.spot(at: 4.2, area: area))
+        XCTAssertLessThan(jump.level, 1, "hai mat o xa nhau la hai nguoi, khong noi")
+        XCTAssertEqual(jump.face.boundingBox.minX, 0.3, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(path.spot(at: 6.05, area: area)).level, 1, accuracy: 0.001)
+        XCTAssertNil(path.spot(at: 7, area: area), "vung khac thi khong tinh")
+        XCTAssertTrue(FacePath([]).isEmpty)
+    }
+
+    /// Chỉ da hồng tái mới ấm lên; da đã vàng, da dưới đèn vàng, ảnh đen trắng giữ nguyên.
+    func testOnlyPaleSkinIsWarmed() {
+        func warmth(_ red: Double, _ green: Double, _ blue: Double) -> Double {
+            SkinTone(red: red / 255, green: green / 255, blue: blue / 255).warmth
+        }
+        XCTAssertGreaterThan(warmth(205, 166, 155), 1.3)
+        XCTAssertEqual(warmth(212, 168, 145), 1.1, accuracy: 0.1)
+        XCTAssertLessThan(warmth(215, 150, 95), 1.01)
+        XCTAssertLessThan(warmth(211, 192, 173), 1.01, "HDR")
+        XCTAssertLessThan(warmth(150, 150, 150), 1.01)
     }
 
     /// Đổi kiểu ghép giữa chừng, có tạm dừng: chỗ của camera trước được ghi đúng giây trong file, cắt video thì dời theo.
