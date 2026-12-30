@@ -1092,7 +1092,7 @@ final class PipelineTests: XCTestCase {
             }
 
             let old = Pixels(before)
-            for (label, shot, texture, spots, flush) in [("tu nhien", soft, 0.25, 0.42, 0.42), ("het thanh", full, 0.08, 0.34, 0.36)] {
+            for (label, shot, texture, spots, flush) in [("tu nhien", soft, 0.32, 0.40, 0.42), ("het thanh", full, 0.15, 0.38, 0.36)] {
                 let new = Pixels(shot)
                 let kept = new.texture(in: picture.cheek) / old.texture(in: picture.cheek)
                 let left = picture.spots.map { new.spot($0) }.reduce(0, +) / picture.spots.map { old.spot($0) }.reduce(0, +)
@@ -1196,16 +1196,45 @@ final class PipelineTests: XCTestCase {
         XCTAssertTrue(FacePath([]).isEmpty)
     }
 
-    /// Chỉ da hồng tái mới ấm lên; da đã vàng, da dưới đèn vàng, ảnh đen trắng giữ nguyên.
-    func testOnlyPaleSkinIsWarmed() {
-        func warmth(_ red: Double, _ green: Double, _ blue: Double) -> Double {
-            SkinTone(red: red / 255, green: green / 255, blue: blue / 255).warmth
+    /// Làm mịn không được làm nhoè đường hàm: ranh giới mặt và cổ (cổ tối hơn chút) phải còn rõ. Bản 3.1 chỉ còn 65%.
+    func testVideoBeautyKeepsJawline() throws {
+        let context = FrameProcessor.makeContext()
+        let size = CGSize(width: 900, height: 1200), skin = CIColor(red: 205 / 255, green: 163 / 255, blue: 140 / 255)
+        let face = DetectedFace(observation: VNFaceObservation(boundingBox: CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5)))
+        // Ranh giới ngang, cách đỉnh hình 820 điểm, hơi mềm như ảnh thật.
+        func strips(_ shot: CGImage) -> Double {
+            let pixels = Pixels(shot)
+            return pixels.mean(in: CGRect(x: 380, y: 806, width: 140, height: 8)) - pixels.mean(in: CGRect(x: 380, y: 826, width: 140, height: 8))
         }
-        XCTAssertGreaterThan(warmth(205, 166, 155), 1.3)
-        XCTAssertEqual(warmth(212, 168, 145), 1.1, accuracy: 0.1)
-        XCTAssertLessThan(warmth(215, 150, 95), 1.01)
-        XCTAssertLessThan(warmth(211, 192, 173), 1.01, "HDR")
-        XCTAssertLessThan(warmth(150, 150, 150), 1.01)
+        for (shade, least) in [(0.80, 0.84), (0.88, 0.72)] {
+            let dark = CIColor(red: skin.red * shade, green: skin.green * shade, blue: skin.blue * shade)
+            let image = CIImage(color: skin).cropped(to: CGRect(x: 0, y: 380, width: 900, height: 820))
+                .composited(over: CIImage(color: dark).cropped(to: CGRect(x: 0, y: 0, width: 900, height: 380)))
+                .clampedToExtent().applyingGaussianBlur(sigma: 2).cropped(to: CGRect(origin: .zero, size: size))
+            let painter = BeautyPainter(context: context, params: .natural, interval: 0.03) { _ in face }
+            let before = try XCTUnwrap(context.createCGImage(image, from: image.extent))
+            let after = try XCTUnwrap(context.createCGImage(painter.paint(image, at: 0), from: image.extent))
+            let kept = strips(after) / strips(before)
+            print("duong ham \(shade): con \(kept)")
+            XCTAssertGreaterThan(kept, least, "duong ham bi nhoe")
+            XCTAssertLessThan(kept, 1.15, "duong ham bi gat len")
+        }
+    }
+
+    /// Da hồng tái ấm lên, da video HDR bớt cam; da đã vàng, da dưới đèn vàng giữ tỉ lệ cũ; da ngăm đổi ít hơn da sáng.
+    func testSkinColourGoal() {
+        /// Phần vàng của chính màu da đó đổi bao nhiêu lần.
+        func change(_ red: Double, _ green: Double, _ blue: Double, deep: Bool = false) -> Double {
+            let tone = SkinTone(red: red / 255, green: green / 255, blue: blue / 255), tint = tone.tint(deep: deep)
+            let yellow = 0.5 - tone.cb
+            return (tint.keep * yellow + tint.add * (tone.cr - 0.5)) / yellow
+        }
+        XCTAssertGreaterThan(change(205, 166, 155), 1.4)
+        XCTAssertLessThan(change(205, 166, 155), 1.61)
+        XCTAssertEqual(change(215, 150, 95), 1, accuracy: 0.01)
+        XCTAssertLessThan(change(211, 190, 167, deep: true), 0.95)
+        XCTAssertGreaterThan(change(211, 190, 167, deep: true), 0.87)
+        XCTAssertLessThan(change(120, 82, 64), change(205, 163, 140))
     }
 
     /// Đổi kiểu ghép giữa chừng, có tạm dừng: chỗ của camera trước được ghi đúng giây trong file, cắt video thì dời theo.

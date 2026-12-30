@@ -109,8 +109,10 @@ final class BeautyFilter {
     /// - lấp đốm sẫm (mụn, nốt, chân râu) bằng màu da ngay cạnh, rồi mới làm mịn, nên không để lại quầng mờ quanh đốm,
     /// - đều màu: vết đỏ, vết vàng nâu, bóng râu lấy màu của vùng da quanh nó. Không kéo cả mặt về một màu: má, mũi vẫn hồng
     ///   hơn trán và cằm như người thật, quay nghiêng hay ngửa mặt thì màu không đổi,
-    /// - da hồng tái thì ấm lên, cả mặt lẫn cổ, tới tỉ lệ vàng / đỏ của ảnh mẫu là dừng (thiếu bước này da trông xám nâu),
-    /// - chỗ da sẫm và quầng dưới mắt sáng thêm một chút,
+    /// - giữ nét đường hàm, cánh mũi, rãnh má, chân tóc: chỗ nào hai bên khác độ sáng thì không làm mịn. Thiếu bước này mặt
+    ///   mờ như phủ sương, cằm chảy vào cổ (bản 3.1),
+    /// - màu da về gần tỉ lệ vàng / đỏ của mẫu, cả mặt lẫn cổ: da hồng tái ấm lên, da video HDR bớt cam,
+    /// - quầng dưới mắt sáng thêm một chút; bóng đổ chỗ khác gần như để yên cho mặt có khối,
     /// - giữ một phần lỗ chân lông; bóng sáng trên trán, mũi trong và trắng hơn, nên da không thành nhựa, mặt không bẹt,
     /// - chỉ đụng chỗ có màu da (`skin`): tóc, mày, kính, nền không bị mờ hay sáng theo,
     /// - làm sáng phần tối và vừa, giữ độ tươi của da; cổ và tai sáng theo để mặt không trắng hơn cổ,
@@ -164,32 +166,40 @@ final class BeautyFilter {
             let filled = small
                 .applyingFilter("CIMorphologyRectangleMaximum", parameters: ["inputWidth": 7, "inputHeight": 7])
                 .applyingFilter("CIMorphologyRectangleMinimum", parameters: ["inputWidth": 7, "inputHeight": 7])
-            let even = filled.applyingGaussianBlur(sigma: Double(Self.workWidth * (0.012 + 0.018 * amount)))
-            // Trọng số giữ cạnh: 1 ở vùng phẳng, về 0 ở cạnh mạnh (viền mũi, tóc, kính). Đốm đã lấp nên không bị coi là cạnh.
-            let level = filled
-                .applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: even])
-                .applyingFilter("CIMaximumComponent")
-                .applyingFilter("CIColorMatrix", parameters: [
-                    "inputRVector": CIVector(x: -6, y: 0, z: 0, w: 0),
-                    "inputGVector": CIVector(x: 0, y: -6, z: 0, w: 0),
-                    "inputBVector": CIVector(x: 0, y: 0, z: -6, w: 0),
-                    "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
-                    "inputBiasVector": CIVector(x: 1, y: 1, z: 1, w: 0)
-                ])
+            // Màu da quanh từng chỗ, tính từ da thôi: chỗ là tóc, nền thì thay bằng màu da chung.
+            let tone = skin.tone.rgb, none = CIVector(x: 0, y: 0, z: 0, w: 0)
+            let plain = small.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": none, "inputGVector": none, "inputBVector": none, "inputAVector": none,
+                "inputBiasVector": CIVector(x: tone.red, y: tone.green, z: tone.blue, w: 1)
+            ])
+            let own = Self.channel(likeness, 1).clampedToExtent().transformed(by: toSmall)
+            let local = blend(small, over: plain, Self.scale(own, by: 0.75)).applyingGaussianBlur(sigma: Double(Self.workWidth * 0.10))
+            // Tóc, lông mày không được góp màu vào bước làm mịn, không thì da cạnh đó bị xám.
+            let clean = blend(filled, over: local, own)
+            let soft = Double(Self.workWidth * (0.010 + 0.014 * amount))
+            let even = clean.applyingGaussianBlur(sigma: soft)
+            // 1 ở vùng phẳng, về 0 ở ranh giới sáng tối. Xét cả vùng quanh đó: xét từng điểm thì ngay giữa ranh giới lại bị coi
+            // là phẳng. Tính trên hình đã xoá hẳn các chấm, để mụn không bị coi là nét.
+            let blank = clean
+                .applyingFilter("CIMorphologyRectangleMaximum", parameters: ["inputWidth": 11, "inputHeight": 11])
+                .applyingFilter("CIMorphologyRectangleMinimum", parameters: ["inputWidth": 11, "inputHeight": 11])
+            // Nhân lên trước khi bình phương: số quá nhỏ thì Core Image làm tròn mất.
+            let step = Self.scale(blank
+                .applyingFilter("CIDifferenceBlendMode", parameters: [kCIInputBackgroundImageKey: blank.applyingGaussianBlur(sigma: soft)])
+                .applyingFilter("CIMaximumComponent"), by: 1 / 0.018 / 4)
+            let level = Self.scale(Self.multiply(step, step).applyingGaussianBlur(sigma: Double(Self.workWidth * 0.012)), by: -16, plus: 1.25)
                 .applyingFilter("CIColorClamp")
-            // Chỗ bị lấp quá nhiều là sợi tóc, lông mày chứ không phải mụn: để yên, không thì chân tóc nhoè màu da.
-            let bare = Self.scale(minus(filled, small).applyingFilter("CIMaximumComponent"), by: -1 / 0.12, plus: 0.22 / 0.12)
+            // Chỗ tối hơn da nhiều là sợi tóc, lông mày chứ không phải mụn: để yên.
+            let bare = Self.scale(minus(even, small).applyingFilter("CIMaximumComponent"), by: -1 / 0.12, plus: 0.22 / 0.12)
                 .applyingFilter("CIColorClamp")
-            let flat = Self.multiply(level, bare).applyingGaussianBlur(sigma: Double(Self.workWidth * 0.006))
+                .applyingGaussianBlur(sigma: Double(Self.workWidth * 0.007))
             func back(_ picture: CIImage) -> CIImage {
                 picture.transformed(by: CGAffineTransform(scaleX: 1 / zoom, y: 1 / zoom)).cropped(to: extent)
             }
-            let base = back(even)
-            let texture = 0.68 - 0.50 * params.smoothing
-            // Bóng sáng lấy ở cỡ lớn hơn lỗ chân lông, không thì da lại sần.
-            let shine = Self.scale(minus(back(small.applyingGaussianBlur(sigma: Double(Self.workWidth * 0.010))), base), by: 0.85)
-            let smooth = minus(plus(Self.scale(minus(image, light), by: texture), plus(shine, base)),
-                               Self.scale(minus(light, image), by: texture))
+            // Ở ranh giới sáng tối thì giữ khối của hình gốc, nhưng vân da vẫn được làm mịn như chỗ khác.
+            let base = blend(back(even), over: light, back(level))
+            let texture = 0.80 - 0.50 * params.smoothing
+            let smooth = minus(plus(Self.scale(minus(image, light), by: texture), base), Self.scale(minus(light, image), by: texture))
 
             // Rộng hơn khung mặt nhiều: quay nghiêng thì khung không tới má gần tai. Tóc, nền đã có mặt nạ màu da chừa ra.
             let radii = CGSize(width: size * 0.80, height: shape.box.height * 0.88)
@@ -197,25 +207,21 @@ final class BeautyFilter {
                                                    inside: .white, outside: .black, softness: 0.30), Self.featureHoles(shape))
             let place = Self.multiply(inner, Self.channel(likeness, 1))
             let strength = 1 - pow(1 - min(1, params.smoothing), 2)
-            result = blend(smooth, over: image, Self.scale(Self.multiply(place, back(flat)), by: strength))
+            result = blend(smooth, over: image, Self.scale(Self.multiply(place, back(bare)), by: strength))
 
-            // Đều màu, độ sáng giữ nguyên. Màu quanh đó tính từ da thôi: chỗ là tóc, nền thì thay bằng màu da chung.
-            let tone = skin.tone.rgb, none = CIVector(x: 0, y: 0, z: 0, w: 0)
-            let plain = small.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": none, "inputGVector": none, "inputBVector": none, "inputAVector": none,
-                "inputBiasVector": CIVector(x: tone.red, y: tone.green, z: tone.blue, w: 1)
-            ])
-            let own = Self.scale(Self.channel(likeness, 1), by: 0.75).clampedToExtent().transformed(by: toSmall)
-            let nearby = back(blend(small, over: plain, own).applyingGaussianBlur(sigma: Double(Self.workWidth * 0.10)))
+            // Đều màu theo vùng da quanh đó, độ sáng giữ nguyên.
+            let nearby = back(local)
             let toned = nearby.applyingFilter("CIColorBlendMode", parameters: [kCIInputBackgroundImageKey: result])
             result = blend(toned, over: result, Self.scale(Self.multiply(inner, Self.channel(likeness, 2)), by: min(1, 1.3 * params.smoothing)))
 
-            // Đỡ tối ở chỗ sẫm, làm trong vệt bóng; dưới mắt được trọn mức, chỗ khác chưa tới một nửa.
-            let lift = Self.scale(Self.underEyes(shape), by: 0.625, plus: 0.375)
+            // Đỡ tối ở chỗ sẫm, làm trong vệt bóng; dưới mắt được trọn mức, chỗ khác một phần ba.
+            let lift = Self.scale(Self.underEyes(shape), by: 0.70, plus: 0.30)
             result = blend(recolored(result, skin.lifted), over: result,
                            Self.scale(Self.multiply(place, lift), by: min(1, 1.4 * params.smoothing)))
-            let warm = Self.multiply(around, Self.channel(likeness, 1))
-            result = blend(Self.yellower(result, by: skin.tone.warmth), over: result,
+            // Màu da, trừ môi và mắt.
+            let warm = Self.multiply(Self.multiply(around, Self.channel(likeness, 1)), Self.featureHoles(shape))
+            let tint = skin.tint
+            result = blend(Self.tinted(result, keep: tint.keep, add: tint.add), over: result,
                            Self.scale(warm, by: min(1, 1.8 * params.smoothing)))
                 .cropped(to: region)
                 .composited(over: image)
@@ -224,7 +230,7 @@ final class BeautyFilter {
         if params.brightening > 0.001 {
             let lifted = result
                 .applyingFilter("CIGammaAdjust", parameters: ["inputPower": 1 - 0.18 * params.brightening])
-                .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + 0.10 * params.brightening])
+                .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1 + 0.06 * params.brightening])
             result = blend(lifted, over: result, Self.multiply(around, Self.channel(likeness, 0)))
                 .cropped(to: region)
                 .composited(over: result)
@@ -431,14 +437,15 @@ final class BeautyFilter {
         ])
     }
 
-    /// Nhân phần vàng của màu lên, độ sáng và phần đỏ giữ nguyên.
-    private static func yellower(_ image: CIImage, by factor: Double) -> CIImage {
-        let more = CGFloat(factor - 1), r: CGFloat = 0.2126, g: CGFloat = 0.7152, b: CGFloat = 0.0722
-        let side = b / g * more
+    /// Phần vàng mới = `keep` phần vàng cũ + `add` phần đỏ; độ sáng và phần đỏ giữ nguyên.
+    private static func tinted(_ image: CIImage, keep: Double, add: Double) -> CIImage {
+        let r: CGFloat = 0.2126, g: CGFloat = 0.7152, b: CGFloat = 0.0722
+        let a = CGFloat(keep), k = CGFloat(add * 1.8556 / 1.5748), rest = 1 - a + k
+        let blue = (r: rest * r - k, g: rest * g, b: rest * b + a)
         return image.applyingFilter("CIColorMatrix", parameters: [
             "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0),
-            "inputGVector": CIVector(x: side * r, y: 1 + side * g, z: side * (b - 1), w: 0),
-            "inputBVector": CIVector(x: -more * r, y: -more * g, z: 1 + more * (1 - b), w: 0),
+            "inputGVector": CIVector(x: -b * blue.r / g, y: 1 - b * blue.g / g, z: b * (1 - blue.b) / g, w: 0),
+            "inputBVector": CIVector(x: blue.r, y: blue.g, z: blue.b, w: 0),
             "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
             "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0)
         ]).applyingFilter("CIColorClamp")
@@ -534,12 +541,15 @@ struct SkinTone {
         max(abs(y - other.y), abs(cb - other.cb), abs(cr - other.cr))
     }
 
-    /// Phần vàng phải nhân lên bao nhiêu để da hồng tái ấm tới tỉ lệ vàng / đỏ của ảnh mẫu. Da đã đủ vàng, đèn vàng, video
-    /// HDR (con số màu nén khác, vàng sẵn) và ảnh đen trắng thì gần như 1. Không để đúng 1: Core Image bỏ hẳn bước này thì
-    /// chuỗi bộ lọc đổi, phải biên dịch lại giữa phim.
-    var warmth: Double {
-        let red = cr - 0.5, yellow = 0.5 - cb
-        return max(1.001, min(1.45, red * 0.82 / max(0.004, yellow)))
+    /// Cách pha lại màu da: phần vàng mới = `keep` phần vàng cũ + `add` phần đỏ, sao cho màu da này về tỉ lệ vàng / đỏ của
+    /// mẫu. Pha như vậy thì chỗ hồng tái ấm lên nhiều, chỗ vàng sẵn (cằm, cổ) ấm lên ít. Da ngăm đổi ít hơn; da đã đủ vàng và
+    /// đèn vàng giữ tỉ lệ cũ; ảnh đen trắng không có màu nên không đổi.
+    /// `deep`: phim HDR, con số màu nén khác nên da trông cam hơn, phải bớt vàng.
+    func tint(deep: Bool) -> (keep: Double, add: Double) {
+        let ratio = min(2, max(0.3, (0.5 - cb) / max(0.004, cr - 0.5)))
+        let goal = deep ? 1.10 : 0.86 - 0.14 * min(1, max(0, (0.60 - y) / 0.25))
+        let keep = 0.65
+        return (keep, min(ratio * 1.6, max(ratio * (deep ? 0.88 : 1), goal)) - keep * ratio)
     }
 }
 
@@ -547,6 +557,7 @@ struct SkinTone {
 struct SkinTables {
     static let side = 32
     let tone: SkinTone
+    let tint: (keep: Double, add: Double)
     /// Màu này giống da tới đâu. Đỏ: đúng màu da. Xanh lá: nhận cả vết đỏ, vết vàng nâu, da trong bóng. Xanh dương: như xanh
     /// lá nhưng chừa vệt bóng sáng, để vệt bóng vẫn trắng chứ không ngả vàng.
     let likeness: Data
@@ -568,8 +579,8 @@ struct SkinTables {
                     like[index + 1] = Float(found.wide)
                     like[index + 2] = Float(found.matte)
                     let share = color.y / max(0.02, tone.y)
-                    let more = max(0, tone.y - color.y) * 0.40 * Self.ramp(share, 0.25, 0.60)
-                    let white = deep ? 0 : 0.80 * Self.ramp(share, 1, 1.40)
+                    let more = max(0, tone.y - color.y) * 0.25 * Self.ramp(share, 0.25, 0.60)
+                    let white = deep ? 0 : 1.0 * Self.ramp(share, 1, 1.40)
                     func raised(_ value: Double) -> Float { Float(min(1, value + more + (1 - value) * white)) }
                     light[index] = raised(rgb.0)
                     light[index + 1] = raised(rgb.1)
@@ -579,6 +590,7 @@ struct SkinTables {
             }
         }
         self.tone = tone
+        tint = tone.tint(deep: deep)
         likeness = like.withUnsafeBufferPointer { Data(buffer: $0) }
         lifted = light.withUnsafeBufferPointer { Data(buffer: $0) }
     }
